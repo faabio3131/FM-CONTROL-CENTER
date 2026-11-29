@@ -149,3 +149,11 @@ input:focus,select:focus,textarea:focus,.command-auth-field:focus-within{border-
   *,*::before,*::after{transition-duration:.01ms!important;animation-duration:.01ms!important;scroll-behavior:auto!important}
   .metric-card:hover,.command-card:hover,.product-card:hover,.foundation-grid>a:hover{transform:none}
 }
+
+/* abertura: só o nome FM Command, sem a arte do cérebro (decisão do diretor, 29/11/2026) */
+.command-auth-wordmark{margin:0;display:grid;justify-items:center;gap:6px;line-height:1;text-align:center;user-select:none}
+.command-auth-wordmark span{font-family:var(--fd);font-weight:700;font-size:clamp(3.4rem,8vw,6.5rem);letter-spacing:-.04em;
+  background:linear-gradient(135deg,#F8FAFC 10%,#67E8F9 55%,#22D3EE);-webkit-background-clip:text;background-clip:text;color:transparent}
+.command-auth-wordmark strong{font-family:var(--fd);font-weight:600;font-size:clamp(1.1rem,2.4vw,1.9rem);letter-spacing:.42em;margin-right:-.42em;
+  background:linear-gradient(90deg,#22D3EE,#3B82F6);-webkit-background-clip:text;background-clip:text;color:transparent}
+@media(max-width:720px){.command-auth-core-stage{min-height:200px}}

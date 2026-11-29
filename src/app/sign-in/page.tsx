@@ -1,11 +1,9 @@
 "use client";
 
-import Image from "next/image";
 import { FormEvent, useState } from "react";
 import { useRouter } from "next/navigation";
 import { authClient } from "@/infrastructure/auth/auth-client";
 import { CommandMark } from "@/presentation/command-mark";
-import { APPROVED_COMMAND_ARTWORK_SRC } from "@/presentation/command-approved-artwork";
 
 const benefits = [
   ["Mais controle", "Visão executiva governada da operação."],
@@ -88,15 +86,10 @@ export default function SignInPage() {
             </div>
 
             <div className="command-auth-core-stage">
-              <Image
-                className="command-approved-artwork"
-                src={APPROVED_COMMAND_ARTWORK_SRC}
-                alt="FM Command"
-                width={650}
-                height={650}
-                priority
-                unoptimized
-              />
+              <p className="command-auth-wordmark" role="img" aria-label="FM Command">
+                <span>FM</span>
+                <strong>COMMAND</strong>
+              </p>
             </div>
           </section>
 
