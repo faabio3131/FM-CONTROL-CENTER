@@ -461,10 +461,10 @@ export function SourceControlPanel({ products, sources, canWrite, supportedAdapt
                 </select>
               </label>
               {profilesForSelectedProduct.length > 1 ? (
-                <label>
-                  <span id="source-adapter-label">Integração</span>
+                <div className="source-adapter-field">
+                  <label htmlFor="source-adapter-select">Integração</label>
                   <select
-                    aria-labelledby="source-adapter-label"
+                    id="source-adapter-select"
                     name="sourceType"
                     required
                     value={selectedSourceType}
@@ -483,7 +483,7 @@ export function SourceControlPanel({ products, sources, canWrite, supportedAdapt
                       );
                     })}
                   </select>
-                </label>
+                </div>
               ) : (
                 <input type="hidden" name="sourceType" value={selectedSourceType || (selection?.sourceType ?? "")} />
               )}
