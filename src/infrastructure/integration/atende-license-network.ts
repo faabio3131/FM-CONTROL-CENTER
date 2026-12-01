@@ -29,6 +29,7 @@ export interface AtendeLicenseNetworkRequest {
   readonly headers: Readonly<Record<string, string>>;
   readonly body: Buffer;
   readonly signal: AbortSignal;
+  readonly beforeSend: () => Promise<void>;
 }
 export interface AtendeLicenseNetworkResponse {
   readonly status: number;
@@ -72,6 +73,9 @@ export class PinnedHttpsLicenseNetwork implements AtendeLicenseNetworkPort {
     catch { throw new AtendeLicenseTransportError('dns_unavailable', 'NOT_SENT', true); }
     if (addresses.length < 1 || addresses.length > 32 || addresses.some(item => !isPublicAtendeLicenseAddress(item.address) ||
         isIP(item.address) !== item.family)) return denied('address_denied');
+    if (input.signal.aborted) throw new AtendeLicenseTransportError('timeout', 'NOT_SENT', true);
+    // DNS may have stalled while authority or the durable claim was revoked.
+    await input.beforeSend();
     if (input.signal.aborted) throw new AtendeLicenseTransportError('timeout', 'NOT_SENT', true);
     const pinned = addresses[0];
     // Passing a custom lookup pins the already-validated address. A second DNS

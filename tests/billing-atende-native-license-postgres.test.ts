@@ -29,7 +29,7 @@ function result(body: string): CommandLicenseResult {
     revision: request.revision, applied_at: now.toISOString(), projection_sha256: projection, binding_version: 1 },
   current: { revision: request.revision, projection_sha256: projection, integrity: "CONSISTENT" } };
 }
-const delivering: AtendeLicenseTransportPort = { exchange: async (_kind, _source, body, check) => { await check(); const answer = result(body); await check(); return answer; } };
+const delivering: AtendeLicenseTransportPort = { exchange: async (_kind, _source, body, check) => { await check(); const answer = result(body); await check(true); return answer; } };
 function service(transport = delivering, payment = paid, clock = () => now) {
   return new AtendeNativeLicenseService(repository, payment, transport, clock, env);
 }
@@ -169,7 +169,7 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
     const transport: AtendeLicenseTransportPort = { exchange: async (_kind, _source, body, check) => {
       await check(); const answer = result(body);
       await pool.query("UPDATE fmcc_billing_gateway_account SET environment='sandbox' WHERE id=$1", [gatewayId]);
-      await check(); return answer;
+      await check(true); return answer;
     } };
     const f = await fixture(), svc = service(transport), q = await queued(f, svc);
     try {
@@ -264,7 +264,7 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
       await check();
       if (kind === "receipt") return { outcome: "NOT_FOUND", receipt: null, current: { revision: null, projection_sha256: null, integrity: "ABSENT" } };
       sent.push(body); applyCalls++; if (applyCalls === 1) throw Error("first ACK lost");
-      const answer = result(body); await check(); return answer;
+      const answer = result(body); await check(true); return answer;
     } };
     const svc = service(transport, paid, () => at), q = await queued(f, svc);
     expect((await svc.dispatch(context, proof, productId, q.commandId)).state).toBe("unknown");
@@ -317,7 +317,7 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
     const changing: AtendeLicenseTransportPort = { exchange: async (_kind, _source, body, check) => {
       await check(); const receipt = result(body);
       await pool.query("UPDATE fmcc_billing_invoice SET status='refunded' WHERE tenant_id=$1 AND id=$2", [tenant, f.invoiceId]);
-      await check(); return receipt;
+      await check(true); return receipt;
     } };
     const svc = service(changing), q = await queued(f, svc);
     expect(await svc.dispatch(context, proof, productId, q.commandId)).toMatchObject({ state: "delivered", reviewRequired: "canonical_changed_after_delivery" });
@@ -332,7 +332,7 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
     const q = await service().verifyAndQueue(context, proof, productId, d.id); await service().dispatch(context, proof, productId, q.commandId!);
     const current = await outbox(q.commandId!), original = await outbox(first.commandId);
     const historical: AtendeLicenseTransportPort = { exchange: async (_kind, _source, body, check) => {
-      await check(); const response = result(body); response.current = current.current_projection; await check(); return response;
+      await check(); const response = result(body); response.current = current.current_projection; await check(true); return response;
     } };
     const expired = new Date("2027-03-01T00:00:00.000Z"), lateProof = { ...proof, verifiedAt: expired };
     expect(await service(historical, paid, () => expired).reconcile(context, lateProof, productId, first.commandId))

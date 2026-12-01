@@ -127,10 +127,11 @@ describe("native Atende C04 domain and transport", () => {
       expect(url).toBe(authority.binding.origin + "/internal/v1/command/licenses/apply");
       expect(init?.body).toBe(body); expect(init?.redirect).toBe("error");
       expect(new Headers(init?.headers).get("x-fm-command-nonce")).toMatch(/^[a-f0-9]{32}$/);
+      expect(new Headers(init?.headers).get("x-fm-command-generation")).toBe("1");
       return reply("apply", init!);
     }) as typeof fetch });
     const result = await transport.exchange("apply", source, body, async () => { checks++; });
-    expect(result.receipt?.body_sha256).toBe(commandLicenseSha256(body)); expect(checks).toBe(2);
+    expect(result.receipt?.body_sha256).toBe(commandLicenseSha256(body)); expect(checks).toBe(3);
   });
   it("keeps receipt readback scoped to the original body and command ID", async () => {
     const transport = new AtendeLicenseTransport({ clock: () => now.getTime(), bindings, fetcher: (async (_url, init) => {

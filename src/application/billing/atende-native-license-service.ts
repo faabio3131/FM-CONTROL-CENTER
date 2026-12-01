@@ -71,10 +71,9 @@ export class AtendeNativeLicenseService {
     }
     let result = null;
     try {
-      let checks = 0;
-      result = await this.transport.exchange(kind, claim.source, claim.outbox.body, async () => {
+      result = await this.transport.exchange(kind, claim.source, claim.outbox.body, async (postIO = false) => {
         if (this.env.FMCC_ATENDEVENDEIA_LICENSE_ENABLED !== "true") deny("sender_disabled", 503);
-        await this.repository.revalidateDelivery(context, claim, this.clock(), checks++ > 0);
+        await this.repository.revalidateDelivery(context, claim, this.clock(), postIO);
       });
     } catch { /* No error response, timeout or failed post-I/O fence proves absence of commit. */ }
     return this.repository.finishDelivery(context, claim, result, this.clock());

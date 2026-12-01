@@ -12,7 +12,7 @@ import { COMMAND_LICENSE_APPLY_PATH as ATENDE_LICENSE_APPLY_PATH } from '../src/
 import { PinnedHttpsLicenseNetwork, type AtendeLicenseNetworkRequest } from '../src/infrastructure/integration/atende-license-network';
 
 const input = (): AtendeLicenseNetworkRequest => ({ origin: 'https://licensed.example.test', path: ATENDE_LICENSE_APPLY_PATH,
-  headers: { 'content-type': 'application/json' }, body: Buffer.from('{}'), signal: new AbortController().signal });
+  headers: { 'content-type': 'application/json' }, body: Buffer.from('{}'), signal: new AbortController().signal, beforeSend: async () => {} });
 beforeEach(() => { ports.lookup.mockReset(); ports.request.mockReset(); });
 
 describe('C04 DNS and TLS socket binding', () => {
@@ -68,6 +68,14 @@ describe('C04 DNS and TLS socket binding', () => {
     expect(ports.request).not.toHaveBeenCalled();
   });
 
+  it('rechecks authorization after DNS and never opens a socket when revoked', async () => {
+    let revoked = false;
+    ports.lookup.mockImplementation(async () => { revoked = true; return [{ address: '1.1.1.1', family: 4 }]; });
+    const beforeSend = vi.fn(async () => { if (revoked) throw Error('authority revoked'); });
+    await expect(new PinnedHttpsLicenseNetwork().request({ ...input(), beforeSend })).rejects.toThrow('authority revoked');
+    expect(beforeSend).toHaveBeenCalledTimes(1);
+    expect(ports.request).not.toHaveBeenCalled();
+  });
   it('reports failed resolution without submitting the immutable command', async () => {
     ports.lookup.mockRejectedValue(new Error('private resolver details'));
     await expect(new PinnedHttpsLicenseNetwork().request(input())).rejects.toMatchObject({ outcome: 'NOT_SENT', code: 'dns_unavailable' });

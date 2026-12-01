@@ -96,14 +96,14 @@ export class AtendeLicenseFileResolver implements AtendeLicenseSenderResolver {
 }
 export interface AtendeLicenseTransportPort {
   exchange(kind: CommandLicenseKind, source: NativeLicenseSource, immutableApplyBody: string,
-    revalidate: () => Promise<void>): Promise<CommandLicenseResult>;
+    revalidate: (postIO?: boolean) => Promise<void>): Promise<CommandLicenseResult>;
 }
 export class AtendeLicenseTransport implements AtendeLicenseTransportPort {
   constructor(private readonly options: {
     fetcher?: typeof fetch; bindings?: AtendeLicenseSenderResolver; clock?: () => number; timeoutMs?: number;
   } = {}) {}
   async exchange(kind: CommandLicenseKind, source: NativeLicenseSource, immutableApplyBody: string,
-    revalidate: () => Promise<void>): Promise<CommandLicenseResult> {
+    revalidate: (postIO?: boolean) => Promise<void>): Promise<CommandLicenseResult> {
     const apply: CommandLicenseApplyRequest = parseCommandLicenseApplyBody(Buffer.from(immutableApplyBody));
     validateNativeLicenseSource(source);
     if (apply.scope.command_tenant_id !== source.tenant_id || apply.scope.command_product_id !== source.product_id ||
@@ -122,7 +122,7 @@ export class AtendeLicenseTransport implements AtendeLicenseTransportPort {
       await revalidate(); alive();
       const authority = bindings.resolve(source), { binding, secret } = authority;
       const nonce = randomBytes(16).toString("hex"), timestamp = String(Math.floor(clock() / 1000));
-      const identity = { tenant: source.tenant_id, product: source.product_id, source: source.id, keyId: binding.keyId, timestamp, nonce };
+      const identity = { tenant: source.tenant_id, product: source.product_id, source: source.id, keyId: binding.keyId, generation: binding.generation, timestamp, nonce };
       const signature = commandLicenseRequestSignature(secret, kind, identity, Buffer.from(rawBody));
       const target = binding.origin + commandLicensePath(kind);
       const requestOptions: RequestInit = {
@@ -130,17 +130,22 @@ export class AtendeLicenseTransport implements AtendeLicenseTransportPort {
         headers: { "content-type": "application/json", accept: "application/json",
           "x-fm-command-tenant": identity.tenant, "x-fm-command-product": identity.product,
           "x-fm-command-source": identity.source, "x-fm-command-key-id": identity.keyId,
+          "x-fm-command-generation": String(identity.generation),
           "x-fm-command-timestamp": timestamp, "x-fm-command-nonce": nonce, "x-fm-command-signature": signature },
         body: rawBody,
       };
       // Production validates all DNS answers and pins the socket to the checked
       // public IP. Explicit injected fetchers are used by isolated TLS fixtures.
+      const beforeSend = async () => {
+        await revalidate(false); alive();
+        if (bindings.resolve(source).fingerprint !== authority.fingerprint) deny("private_binding_changed", 503);
+      };
       let response: Response;
-      if (this.options.fetcher) response = await this.options.fetcher(target, requestOptions);
+      if (this.options.fetcher) { await beforeSend(); response = await this.options.fetcher(target, requestOptions); }
       else {
         const result = await new PinnedHttpsLicenseNetwork().request({
           origin: binding.origin, path: commandLicensePath(kind),
-          headers: requestOptions.headers as Record<string, string>, body: Buffer.from(rawBody), signal: controller.signal,
+          headers: requestOptions.headers as Record<string, string>, body: Buffer.from(rawBody), signal: controller.signal, beforeSend,
         });
         const headers = Object.fromEntries(Object.entries(result.headers).filter((entry): entry is [string, string] => entry[1] !== undefined));
         response = new Response(new Uint8Array(result.body), { status: result.status, headers });
@@ -166,7 +171,7 @@ export class AtendeLicenseTransport implements AtendeLicenseTransportPort {
       const result = parseCommandLicenseResponse(raw, { kind, scope: apply.scope, commandId: apply.command_id,
         nonce, licenseId: apply.license_id, bodySha256: bodyHash, revision: apply.revision });
       if (bindings.resolve(source).fingerprint !== authority.fingerprint) deny("private_binding_changed", 503);
-      await revalidate(); alive();
+      await revalidate(true); alive();
       if (bindings.resolve(source).fingerprint !== authority.fingerprint) deny("private_binding_changed", 503);
       return result.data;
     };
