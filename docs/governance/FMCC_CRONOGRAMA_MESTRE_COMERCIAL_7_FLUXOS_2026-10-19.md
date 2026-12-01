@@ -53,9 +53,11 @@ dependências específicas, sem equivalência automática com o Assistant antigo
 Entrada de C04 nesta continuidade: diagnóstico executável dos vínculos
 comerciais C01–C03, em
 [FMCC_ATENDEVENDEIA_C04_COMMERCIAL_PREFLIGHT_2026-11-30.md](FMCC_ATENDEVENDEIA_C04_COMMERCIAL_PREFLIGHT_2026-11-30.md).
-O preflight consulta apenas cadastros; não conclui licença C04, reserva C05,
-lifecycle C06 ou comprovação de liquidação externa. C04 mantém sua candidata
-consolidada até completar os contratos e gates próprios.
+O preflight consulta apenas cadastros. A mesma [candidata #236](https://github.com/faabio3131/FM-CONTROL-CENTER/pull/236)
+constrói o [perfil C04 de primeira concessão paga](../architecture/FMCC_ATENDEVENDEIA_C04_FIRST_PAID_GRANT_V1_2026-11-30.md),
+com contraparte Atende #47 e gates cruzados próprios. Não conclui reserva C05,
+lifecycle C06 ou política de adoção de assinaturas existentes. Os estados e
+SHAs certificados permanecem nas PRs/checkpoint; sem promoção operacional presumida.
 
 PRs: https://github.com/faabio3131/FM-CONTROL-CENTER/pull/90 ; /pull/91 ; https://github.com/faabio3131/fm-ai-platform/pull/230 ; https://github.com/faabio3131/-FM-Assistant-Base/pull/1.
 Arquivos do repo: src/infrastructure/db/billing-schema.ts; src/app/dashboard/subscriptions/page.tsx; docs/IRON_D11_OPERATIONAL_PREFLIGHT_2026-10-14.md. Documentos fundacionais do projeto e System Design continuam soberanos em seus escopos. Decisão posterior: Core cognitivo **vertical próprio** por SaaS; não copiar Core do Kordena.

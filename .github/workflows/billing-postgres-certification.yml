@@ -15,7 +15,7 @@ on:
       - "src/application/billing/**"
       - "src/domain/billing/**"
       - "tests/billing-*.test.ts"
-      - "tests/atende-license-preflight*.test.ts"
+      - "tests/atende-license-*.test.ts"
       - "tests/cakto-*.test.ts"
       - "tests/iron-ai-credit-*.test.ts"
       - "src/app/api/webhooks/iron/cakto/**"
@@ -73,6 +73,11 @@ jobs:
           FMCC_ATENDE_PREFLIGHT_PG_TEST: "YES"
           BETTER_AUTH_SECRET: "ci-only-atende-preflight-isolated-secret-20261130"
         run: npx vitest run tests/atende-license-preflight-postgres.test.ts
+      - name: AtendeVendeIA C04 native source, immutable terms and durable outbox
+        env:
+          FMCC_ATENDE_SOURCE_PG_TEST: "YES"
+          BETTER_AUTH_SECRET: "ci-only-atende-source-isolated-secret-20261130"
+        run: npx vitest run --no-file-parallelism tests/atende-license-source-postgres.test.ts tests/atende-license-console-postgres.test.ts
       - name: F11 IRON canonical trial source materialization in disposable PostgreSQL
         env:
           FMCC_IRON_TRIAL_PG_TEST: "YES"

@@ -1,7 +1,9 @@
 # AtendeVendeIA — entrada C01–C03 para C04
 
-Data: 30/11/2026, America/Sao_Paulo. Estado: candidata em construção;
-validação e revisão devem ser registradas no SHA publicado.
+Data: 30/11/2026, America/Sao_Paulo. Limite do diagnóstico inicial C01–C03.
+A [PR #236](https://github.com/faabio3131/FM-CONTROL-CENTER/pull/236) também contém
+[o perfil nativo de concessão paga](../architecture/FMCC_ATENDEVENDEIA_C04_FIRST_PAID_GRANT_V1_2026-11-30.md).
+Validação e revisão devem ser registradas no SHA publicado de cada escopo.
 
 ## Unidade e autoridade
 
@@ -25,7 +27,7 @@ unidade não cria outro cronograma. Command conserva autoridade contratual e
 financeira; o novo produto `atendevendeia` conserva tenancy, catálogo T12 e
 entitlement local. O legado `vendeatendeia`/Assistant não é um alias.
 
-## Current confirmado no código
+## Inventário de entrada confirmado antes da construção nativa
 
 | Relação | Fonte reutilizada | Limite da prova |
 |---|---|---|
@@ -80,13 +82,13 @@ Schema: `fmcc.atendevendeia-license-preflight.v1`.
 - `verdict=incomplete|inconsistent`, sem estado `ready`;
 - cada check distingue `observed`, `missing`, `inconsistent` e `not_proven`.
 
-Os contratos nativos ainda ausentes — mapping imutável, início contratual,
-liquidação atual autenticada, titularidade do tenant e binding de escrita —
-continuam `not_proven`, inclusive quando todos os registros locais existem.
+As provas nativas — mapping imutável, início contratual, liquidação atual
+autenticada, titularidade do tenant e binding de escrita — permanecem
+`not_proven` **neste diagnóstico**, que não consulta os novos controles C04,
+inclusive quando todos os registros locais existem.
 O diagnóstico deliberadamente não usa `paidThrough`, `createdAt`, `planCode`
-ou C08 para preencher essas provas. A implementação futura deverá introduzir
-as autoridades reais e seus testes; alterar somente esses indicadores não
-constrói o licenciamento.
+ou C08 para preencher essas provas. O source/receptor nativos validam essas autoridades separadamente; alterar
+somente esses indicadores não constrói o licenciamento.
 
 A página de billing do produto oferece seleção de fatura e apresentação em
 português para a organização FM autorizada. O formulário faz GET. O serviço
@@ -115,14 +117,16 @@ testes ou resultado é presumido nesta especificação.
 
 ## Retorno e continuidade
 
-Reverter os arquivos desta unidade retira somente o diagnóstico. Não há
-migration ou dado financeiro para reverter. O defeito legado de rollback
+Reverter somente os arquivos do diagnóstico retira apenas sua leitura.
+A construção nativa acrescentada na mesma candidata possui migration e
+registros próprios; consultar seu contrato de retorno antes de reverter C04. O defeito legado de rollback
 operacional com migrations, registrado na PR #206, permanece na sua unidade
 própria e deve ser corrigido antes de publicar mudanças que usem esse caminho.
 
-A próxima construção C04 ainda inclui mapping imutável, evidência financeira
-nativa, janela contratual rastreável, binding de escrita, receptor/outbox,
-ACK/reconciliação e prova cruzada PostgreSQL–HTTPS–Firestore. As escolhas
+A mesma candidata passou a incluir mapping imutável, evidência financeira
+nativa, janela contratual rastreável, binding de escrita, receptor/outbox e
+ACK/reconciliação no perfil de primeira concessão paga. Seus gates, inclusive
+PostgreSQL–HTTPS–Firestore, são próprios e não se tornam verdes pelo preflight. As escolhas
 materiais da ADR-018 sobre trial/gratuidade, extensão versus C06 e adoção de
 registros existentes devem ser decididas sem bloquear os componentes
 independentes. Nenhuma dessas escolhas foi aprovada por este diagnóstico.

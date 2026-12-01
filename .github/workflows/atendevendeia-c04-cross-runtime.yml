@@ -1,0 +1,104 @@
+name: AtendeVendeIA C04 paid license cross-runtime
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: atendevendeia-c04-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  authenticated-cross-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: fmcc_c04
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d fmcc_c04"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/fmcc_c04
+      BETTER_AUTH_URL: http://localhost:3000
+      BETTER_AUTH_SECRET: ci-only-c04-secret-000000000000000000000000000000000000000000
+      ATENDEVENDEIA_SOURCE_SHA: 3452fa46c132dff6c5643048947c6d5faef79565
+    steps:
+      - name: Checkout exact Command candidate
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Node runtime
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - name: Install Command from immutable lockfile
+        run: |
+          set -euo pipefail
+          npm ci --include=optional
+          if ! node -e "require.resolve('@rolldown/binding-linux-x64-gnu')"; then
+            ROLLDOWN_VERSION="$(node -p "require('./package-lock.json').packages['node_modules/rolldown'].version")"
+            npm install --no-save --ignore-scripts --no-package-lock "@rolldown/binding-linux-x64-gnu@${ROLLDOWN_VERSION}"
+          fi
+      - name: Apply existing migrations to disposable PostgreSQL
+        run: npm run db:migrate
+      - name: Checkout pinned public AtendeVendeIA counterpart
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: faabio3131/ai-sales-saas-vendedor-ia
+          ref: ${{ env.ATENDEVENDEIA_SOURCE_SHA }}
+          path: atende-source
+          persist-credentials: false
+      - name: Verify source pins and isolate counterpart
+        run: |
+          set -euo pipefail
+          [[ "$ATENDEVENDEIA_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git -C atende-source rev-parse HEAD)" = "$ATENDEVENDEIA_SOURCE_SHA"
+          printf 'COMMAND_SHA=%s\nATENDEVENDEIA_SHA=%s\n' "$(git rev-parse HEAD)" "$ATENDEVENDEIA_SOURCE_SHA" | tee c04-source-pins.txt
+          test -f atende-source/tests/commandLicenseServer.fixture.ts
+          cmp src/domain/billing/atende-license-contract.ts atende-source/src/commandLicense/contract.ts
+          cmp tests/fixtures/atende-license-contract-v1.json atende-source/tests/fixtures/atende-license-contract-v1.json
+          cmp src/domain/billing/atende-license-catalog-v1.json atende-source/tests/fixtures/command-c04/t12-catalog-v1.canonical.json
+          mv atende-source "$RUNNER_TEMP/atende-source"
+          printf 'ATENDEVENDEIA_FIXTURE_ROOT=%s\n' "$RUNNER_TEMP/atende-source" >> "$GITHUB_ENV"
+      - name: Install counterpart from immutable lockfile
+        working-directory: ${{ env.ATENDEVENDEIA_FIXTURE_ROOT }}
+        run: |
+          npm ci --no-audit --no-fund
+          node scripts/t13FirestoreTransportPatch.mjs --verify
+      - name: Select qualified Java 21 and emulator 1.19.8
+        run: |
+          set -euo pipefail
+          test -x "$JAVA_HOME_21_X64/bin/java"
+          "$JAVA_HOME_21_X64/bin/java" -version 2>&1 | grep -E 'version "21(\.|\")'
+          printf 'JAVA_HOME=%s\n' "$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          printf '%s\n' "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          curl --fail --location --retry 3 --output /tmp/firestore-emulator.jar https://storage.googleapis.com/firebase-preview-drop/emulator/cloud-firestore-emulator-v1.19.8.jar
+          node "$ATENDEVENDEIA_FIXTURE_ROOT/scripts/t13FirestoreEmulatorIntegrity.mjs" /tmp/firestore-emulator.jar
+      - name: Real signed HTTPS and both persistence boundaries
+        run: |
+          set -euo pipefail
+          node scripts/atende-license-cross-runtime.mjs 2>&1 | tee c04-cross-runtime.log
+      - name: Preserve synthetic verification evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: atendevendeia-c04-evidence
+          path: |
+            c04-source-pins.txt
+            c04-cross-runtime.log
+          retention-days: 30

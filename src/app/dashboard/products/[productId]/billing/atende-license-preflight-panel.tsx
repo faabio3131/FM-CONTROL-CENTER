@@ -54,7 +54,7 @@ export function AtendeLicensePreflightPanel({ productId, candidates, report, err
         </form>}
       {candidates?.truncated ? <p>Exibidas as 50 faturas mais recentes. Esta seleção não representa todo o histórico do produto.</p> : null}
       {error ? <p role="alert">{error}</p> : null}
-      <p>A conferência consulta os cadastros do Command. A entrega da licença permanece indisponível enquanto faltarem os vínculos e as comprovações necessários.</p>
+      <p>Esta conferência verifica os cadastros comerciais. As provas adicionais e o resultado da entrega são consultados no controle nativo de licenças.</p>
       <Link className="button" href="/dashboard/subscriptions">Consultar assinaturas</Link>
     </div>
     {report ? <div className="panel" aria-label="Resultado da conferência de licença">

@@ -160,9 +160,10 @@ export class AtendeLicensePreflightService {
       ["sandbox", "production"].includes(gateway.environment) && /^[a-z][a-z0-9_-]{1,31}$/.test(gateway.provider)
       ? "observed" : "inconsistent");
     add("payment_record", payment ? "observed" : "missing");
-    // These facts do not exist in the current native contracts. C08 rows,
+    // This initial diagnostic does not read the native C04 proof tables. The
+    // source service independently validates those authorities. C08 rows,
     // planCode, paidThrough, invoice.createdAt and normalized payment status
-    // must never be used to fill these gaps by inference.
+    // must never substitute for their native evidence.
     for (const code of ["immutable_plan_mapping", "contract_period_start", "canonical_settlement",
       "saas_tenant_ownership", "c04_write_binding"] as const) add(code, "not_proven");
     return {

@@ -29,6 +29,10 @@ import { IronCommercialConnector, IRON_COMMERCIAL_SOURCE_TYPE, IRON_COMMERCIAL_S
 import { AtendeLicensePreflightService } from "@/application/billing/atende-license-preflight-service";
 import { PostgresAtendeLicensePreflightRepository } from "@/infrastructure/billing/postgres-atende-license-preflight-repository";
 import { AtendeLicensePreflightPanel } from "./atende-license-preflight-panel";
+import { AtendeLicenseConsoleService } from "@/application/billing/atende-license-console-service";
+import { PostgresAtendeLicenseConsoleRepository } from "@/infrastructure/billing/postgres-atende-license-console";
+import type { AtendeLicenseConsoleStatus } from "@/domain/billing/atende-license-console";
+import { AtendeLicenseOperationsPanel } from "./atende-license-operations-panel";
 
 export default async function ProductBillingPage({
   params,
@@ -187,10 +191,17 @@ export default async function ProductBillingPage({
   let atendeReport: Awaited<ReturnType<AtendeLicensePreflightService["inspect"]>> | null = null;
   let atendeError: string | null = null;
   let atendeSelected: string | undefined;
+  let atendeConsoleStatus: AtendeLicenseConsoleStatus | null = null;
   if (showAtendePreflight) {
     const preflight = new AtendeLicensePreflightService(new PostgresAtendeLicensePreflightRepository());
     try {
-      atendeCandidates = await preflight.listCandidates(context, product.id);
+      const [candidates, consoleStatus] = await Promise.allSettled([
+        preflight.listCandidates(context, product.id),
+        new AtendeLicenseConsoleService(new PostgresAtendeLicenseConsoleRepository()).list(context, product.id),
+      ]);
+      if (consoleStatus.status === "fulfilled") atendeConsoleStatus = consoleStatus.value;
+      if (candidates.status !== "fulfilled") throw candidates.reason;
+      atendeCandidates = candidates.value;
       const selection = (await searchParams)?.c04Selection;
       if (selection !== undefined) {
         const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
@@ -285,6 +296,7 @@ export default async function ProductBillingPage({
         productId={product.id} candidates={atendeCandidates} report={atendeReport}
         error={atendeError} selected={atendeSelected}
       /> : null}
+      {showAtendePreflight ? <AtendeLicenseOperationsPanel productId={product.id} initialStatus={atendeConsoleStatus} /> : null}
 
       {isIron ? (
         ironPlansAvailable ? (
