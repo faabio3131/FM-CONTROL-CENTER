@@ -6,6 +6,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TEST_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TEST_ROOT"' EXIT
 mkdir -p "$TEST_ROOT/bin" "$TEST_ROOT/origin"
+TEST_REAL_GIT="$(command -v git)"
+export TEST_REAL_GIT
 
 g() { git -C "$TEST_ROOT/origin" -c user.name=synthetic-test -c user.email=synthetic@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
 g init -q -b main
@@ -25,6 +27,10 @@ cat >"$TEST_ROOT/bin/docker" <<'STUB'
 set -euo pipefail
 event() { printf 'event:%s\n' "$*" >>"$TEST_TRACE"; }
 printf 'docker %s\n' "$*" >>"$TEST_TRACE"
+if [[ "$1" == tag && "$2" == fmcc:prev && "$TEST_CASE" == rollback_tag_failure ]]; then
+  event rollback_tag_failure
+  exit 102
+fi
 if [[ "$1" == tag || "$1" == image ]]; then exit 0; fi
 if [[ "$1" == inspect ]]; then
   stage="$(cat "$TEST_STAGE")"
@@ -97,12 +103,22 @@ case "$1" in
 esac
 STUB
 
+cat >"$TEST_ROOT/bin/git" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$TEST_CASE" == rollback_checkout_failure && $# -eq 6 && "$1" == -C && "$3" == checkout && "$4" == --quiet && "$5" == --detach && "$6" == "$TEST_OLD" ]]; then
+  printf 'event:rollback_checkout_failure\n' >>"$TEST_TRACE"
+  exit 103
+fi
+exec "$TEST_REAL_GIT" "$@"
+STUB
+
 cat >"$TEST_ROOT/bin/sleep" <<'STUB'
 #!/usr/bin/env bash
 # Health checks execute normally but consume no wall-clock delay in this suite.
 exit 0
 STUB
-chmod 700 "$TEST_ROOT/bin/docker" "$TEST_ROOT/bin/sleep"
+chmod 700 "$TEST_ROOT/bin/docker" "$TEST_ROOT/bin/git" "$TEST_ROOT/bin/sleep"
 
 cat >"$TEST_ROOT/driver.sh" <<'DRIVER'
 #!/usr/bin/env bash
@@ -161,6 +177,18 @@ grep -q 'VOLTA CONCLUIDA:' "$CMD_LOG" || fail "successful restore was not report
 run_case rollback_original_flag 1 true
 expect_count up_new:flag=true 1; expect_count up_old:flag=false 1; expect_count restore$ 1
 
+run_case rollback_checkout_failure 103 true
+expect_count stop 1; expect_count restore$ 1; expect_count rollback_checkout_failure 1; expect_count up_old 0
+[[ "$(cat "$TEST_STAGE")" == stopped ]] || fail "app restarted after failed rollback checkout"
+[[ "$(git -C "$CMD_DIR/src" rev-parse HEAD)" == "$TEST_NEW" ]] || fail "failed checkout changed HEAD"
+grep -q 'recuperacao interrompida; flag de migracao restaurada' "$CMD_LOG" || fail "flag cleanup not reported"
+
+run_case rollback_tag_failure 102 true
+expect_count stop 1; expect_count restore$ 1; expect_count rollback_tag_failure 1; expect_count up_old 0
+[[ "$(cat "$TEST_STAGE")" == stopped ]] || fail "app restarted after failed rollback tag"
+[[ "$(git -C "$CMD_DIR/src" rev-parse HEAD)" == "$TEST_OLD" ]] || fail "checkout did not finish before tag failure"
+grep -q 'recuperacao interrompida; flag de migracao restaurada' "$CMD_LOG" || fail "flag cleanup not reported"
+
 for scenario in missing_backup corrupt_backup; do
   run_case "$scenario" 1
   expect_count up_new:flag=true 1; expect_count stop 1; expect_count reset_schema 0; expect_count restore$ 0; expect_count up_old 0
@@ -196,4 +224,4 @@ done
 run_case initial_backup_failure 6
 expect_count dump 0; expect_count build 0; expect_count up_new 0; expect_count reset_schema 0; expect_count restore$ 0
 
-echo "Contabo deploy rollback: 14 synthetic execution scenarios passed; no server, Docker daemon or real database used."
+echo "Contabo deploy rollback: 16 synthetic execution scenarios passed; no server, Docker daemon or real database used."

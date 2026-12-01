@@ -53,15 +53,19 @@ banco cuja integridade não foi estabelecida. A subida de recuperação usa
 `RUN_MIGRATIONS_ON_STARTUP=false`; o valor anterior é recolocado no `.env` após
 a tentativa, inclusive se originalmente era `true`. Isso evita uma segunda
 execução de migrations durante a recuperação sem alterar a configuração
-persistida ao final.
+persistida ao final. Durante esse override de recuperação, um finalizador de
+saída também restaura a flag se o checkout ou o retag da imagem anterior falhar.
+Ele preserva o código de erro, registra a interrupção e não reinicia o app.
+Falha ao gravar a configuração é registrada e mantém o retorno de erro.
 
 ### Evidência interna
 
 `test-deploy-rollback.sh` executa a função real `deploy_main` com repositórios Git
-locais descartáveis e comandos Docker, backup e lock sintéticos. Os 14 cenários
+locais descartáveis e comandos Docker, backup e lock sintéticos. Os 16 cenários
 cobrem restauração do dump correto, flag original ligada, backup ausente ou
 corrompido, falhas de parada/restore/build/dump/listagem, sucesso com e sem
-migrations e bloqueio por falha no backup anterior. O teste verifica também os
+migrations, falhas de checkout/retag durante a recuperação e bloqueio por falha
+no backup anterior. O teste verifica também os
 SHAs, a quantidade de subidas da versão candidata e a ausência de restore antes
 de qualquer tentativa de subida. Não acessa servidor, daemon Docker ou banco real.
 
