@@ -14,10 +14,10 @@ workflow manual do GitHub que entra por uma chave exclusiva, e essa chave só co
    - recusa SHA que não esteja na `main`;
    - **migrações novas aditivas** (`drizzle/*.sql` novos, sem DROP/TRUNCATE/DELETE FROM/RENAME/troca de tipo e sem alterar migração antiga) são aplicadas na subida do app (`RUN_MIGRATIONS_ON_STARTUP=true` só durante o deploy), depois de um **dump verificado** (`pg_restore --list` + sha256);
    - migração **destrutiva** ou **alteração de migração existente** é RECUSADA (exit 5): exige aprovação e execução manual;
-   - se a subida ou o healthcheck falhar depois de migrar, **restaura o banco** do dump verificado e volta a imagem anterior;
+   - se a subida ou o healthcheck falhar depois da tentativa de iniciar a nova versão, **para o app, restaura o banco** do dump verificado e volta à imagem anterior; se a parada ou a restauração falhar, bloqueia a recuperação automática e exige intervenção;
    - faz o **backup do banco** antes;
    - constrói a imagem, sobe e espera o healthcheck;
-   - se falhar, **volta sozinho** para a versão anterior (`fmcc:prev`) e registra em `/opt/fm/deploy.log`.
+   - falha de build antes da tentativa de subida não restaura o banco; a volta à versão anterior (`fmcc:prev`) e as falhas de recuperação ficam registradas em `/opt/fm/deploy.log`.
 6. O workflow confere `GET /api/version` e exige que o commit retornado seja o pedido.
 
 ## Instalação (uma vez, no servidor, com `sudo`)
@@ -31,3 +31,61 @@ workflow manual do GitHub que entra por uma chave exclusiva, e essa chave só co
 - Só o app `command`. Outros apps ganham o próprio script, a própria chave e o próprio ambiente.
 - Revisor obrigatório em ambiente só existe para repositórios públicos ou em planos pagos; em repositório privado no plano gratuito, a trava passa a ser o disparo manual.
 - Nenhum segredo fica neste repositório. O `.env` do servidor nunca é lido pelo workflow.
+
+## Correção do rollback de migrations — candidata interna
+
+O defeito registrado após a publicação da PR #206 estava na captura
+`out="$(predeploy_dump)"`: o Bash executava a função em um subshell e descartava
+a atribuição de `DUMP_FILE`. O dump era criado, mas a restauração posterior
+recebia um caminho vazio. Aquela publicação não tinha migrations e não usou
+esse caminho de rollback.
+
+A função agora roda no mesmo shell da publicação, com a saída enviada ao log.
+Cada etapa do dump verifica seu próprio resultado, inclusive um `pg_restore
+--list` que produza saída parcial e termine com erro. A variável só recebe o
+caminho depois de verificar arquivo e checksum. Falha de backup interrompe a
+execução antes do checkout/build da nova versão.
+
+A recuperação só restaura o banco quando houve tentativa de subir o app novo.
+Ela exige confirmação de parada antes de executar a restauração. Backup ausente,
+checksum inválido ou falha de restore impede subir a imagem anterior sobre um
+banco cuja integridade não foi estabelecida. A subida de recuperação usa
+`RUN_MIGRATIONS_ON_STARTUP=false`; o valor anterior é recolocado no `.env` após
+a tentativa, inclusive se originalmente era `true`. Isso evita uma segunda
+execução de migrations durante a recuperação sem alterar a configuração
+persistida ao final.
+
+### Evidência interna
+
+`test-deploy-rollback.sh` executa a função real `deploy_main` com repositórios Git
+locais descartáveis e comandos Docker, backup e lock sintéticos. Os 14 cenários
+cobrem restauração do dump correto, flag original ligada, backup ausente ou
+corrompido, falhas de parada/restore/build/dump/listagem, sucesso com e sem
+migrations e bloqueio por falha no backup anterior. O teste verifica também os
+SHAs, a quantidade de subidas da versão candidata e a ausência de restore antes
+de qualquer tentativa de subida. Não acessa servidor, daemon Docker ou banco real.
+
+```bash
+bash -n deploy/contabo/deploy-app
+bash deploy/contabo/test-deploy-gate.sh
+bash deploy/contabo/test-deploy-app.sh
+bash deploy/contabo/test-deploy-rollback.sh
+```
+
+O workflow `Contabo Deploy Safety CI` inclui os três testes e ShellCheck nos
+entrypoints. Um teste de comandos sintéticos demonstra a sequência e os bloqueios
+do script; não certifica a restauração de um banco produtivo.
+
+### Limite operacional
+
+Esta correção não publica nem instala o script. O executável usado pelo SSH é
+`/opt/fm/bin/deploy-app`, instalado separadamente de `/opt/fm/command/src` e de
+propriedade de `root`. Merge ou checkout do repositório sozinho não atualiza esse
+arquivo. Uma futura publicação que inclua migrations depende da instalação
+autorizada do artefato revisado e da conferência de sua versão no host.
+
+Os gatilhos do workflow, o ambiente de aprovação, a chave restrita, o gate SSH e
+as configurações remotas permanecem os existentes. Não há promessa de ausência
+de perda de escritas feitas depois do dump: o restore continua sendo a reposição
+do backup anterior. Janela de manutenção, interrupção de escritores, backup e
+restauração reais exigem avaliação e autorização operacional próprias.

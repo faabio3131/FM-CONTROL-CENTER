@@ -28,6 +28,12 @@ jobs:
           bash -n deploy/contabo/deploy-app
           bash -n deploy/contabo/install.sh
           bash -n deploy/contabo/test-deploy-gate.sh
-          shellcheck deploy/contabo/deploy-gate deploy/contabo/deploy-app deploy/contabo/install.sh deploy/contabo/test-deploy-gate.sh
+          bash -n deploy/contabo/test-deploy-app.sh
+          bash -n deploy/contabo/test-deploy-rollback.sh
+          shellcheck deploy/contabo/deploy-gate deploy/contabo/deploy-app deploy/contabo/install.sh deploy/contabo/test-deploy-gate.sh deploy/contabo/test-deploy-app.sh deploy/contabo/test-deploy-rollback.sh
       - name: Reject hostile SSH payloads without server access
         run: bash deploy/contabo/test-deploy-gate.sh
+      - name: Verify migration admission and rollback without server access
+        run: |
+          bash deploy/contabo/test-deploy-app.sh
+          bash deploy/contabo/test-deploy-rollback.sh
