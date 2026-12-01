@@ -1,0 +1,450 @@
+import { randomUUID } from "node:crypto";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { AtendeNativeLicenseService } from "../src/application/billing/atende-native-license-service";
+import { ATENDE_LICENSE_SECRET_REF, ATENDE_LICENSE_SOURCE_TYPE, type AtendePrepareInput } from "../src/domain/billing/atende-native-license";
+import { COMMAND_LICENSE_APPLY_SCHEMA, COMMAND_LICENSE_RECEIPT_RECORD_SCHEMA, commandLicenseSha256,
+  parseCommandLicenseApplyBody, type CommandLicenseResult } from "../src/domain/integration/atendevendeia-license-contract";
+import { AsaasAtendePaymentReadOnlyClient } from "../src/infrastructure/billing/asaas-atende-payment-readonly-client";
+import type { AtendePaymentReadbackPort } from "../src/domain/billing/atende-payment-readback";
+import { PostgresAtendeLicenseRepository } from "../src/infrastructure/billing/postgres-atende-license-repository";
+import type { AtendeLicenseTransportPort } from "../src/infrastructure/integration/atendevendeia-license-transport";
+
+const url = process.env.DATABASE_URL ?? "";
+const pool = new pg.Pool({ connectionString: url, max: 10, allowExitOnIdle: true });
+const tenant = "atende-c04-" + randomUUID();
+const foreignTenant = "foreign-c04-" + randomUUID();
+const context = { tenantId: tenant, userId: "fm-native-owner", role: "owner" as const, correlationId: "native-c04-ci" };
+const now = new Date("2026-12-01T10:00:00.000Z"), proof = { userId: context.userId, verifiedAt: now };
+const repository = new PostgresAtendeLicenseRepository(pool);
+let productId: string, sourceId: string, gatewayId: string, mappingId: string, foreignProduct: string;
+const env = { NODE_ENV: "test" as const, FM_COMMAND_PLATFORM_ORGANIZATION_ID: tenant, FMCC_ATENDEVENDEIA_LICENSE_ENABLED: "true",
+  FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED: "true", FMCC_ATENDEVENDEIA_LICENSE_WORKER_ENABLED: "true" };
+const paid: AtendePaymentReadbackPort = { read: async () => "settled_verified" };
+function result(body: string): CommandLicenseResult {
+  const request = parseCommandLicenseApplyBody(Buffer.from(body));
+  const projection = commandLicenseSha256(`projection:${request.license_id}:${request.revision}`);
+  return { outcome: "APPLIED", receipt: { schema_version: COMMAND_LICENSE_RECEIPT_RECORD_SCHEMA,
+    command_id: request.command_id, scope: request.scope, body_sha256: commandLicenseSha256(body), license_id: request.license_id,
+    revision: request.revision, applied_at: now.toISOString(), projection_sha256: projection, binding_version: 1 },
+  current: { revision: request.revision, projection_sha256: projection, integrity: "CONSISTENT" } };
+}
+const delivering: AtendeLicenseTransportPort = { exchange: async (_kind, _source, body, check) => { await check(); const answer = result(body); await check(true); return answer; } };
+function service(transport = delivering, payment = paid, clock = () => now) {
+  return new AtendeNativeLicenseService(repository, payment, transport, clock, env);
+}
+interface Fixture { invoiceId: string; subscriptionId: string; customerId: string; localTenantId: string; paymentId: string; payer: string }
+async function fixture(status = "paid", paymentStatus = "received"): Promise<Fixture> {
+  const payer = "cus_" + randomUUID();
+  const customerId = (await pool.query("INSERT INTO fmcc_billing_customer(tenant_id,external_customer_id) VALUES($1,$2) RETURNING id", [tenant, payer])).rows[0].id as string;
+  const localTenantId = "local-" + randomUUID();
+  await pool.query("INSERT INTO fmcc_billing_customer_binding(tenant_id,product_id,customer_id,external_tenant_id) VALUES($1,$2,$3,$4)", [tenant, productId, customerId, localTenantId]);
+  const subscriptionId = (await pool.query("INSERT INTO fmcc_billing_subscription(tenant_id,product_id,customer_id,plan_code,status) VALUES($1,$2,$3,'PRO_R1','active') RETURNING id", [tenant, productId, customerId])).rows[0].id as string;
+  const invoiceId = (await pool.query("INSERT INTO fmcc_billing_invoice(tenant_id,product_id,customer_id,subscription_id,gateway_account_id,amount_minor,status) VALUES($1,$2,$3,$4,$5,14990,$6) RETURNING id", [tenant, productId, customerId, subscriptionId, gatewayId, status])).rows[0].id as string;
+  const paymentId = "pay_" + randomUUID();
+  await pool.query("INSERT INTO fmcc_billing_provider_payment(tenant_id,invoice_id,gateway_account_id,external_payment_id,status) VALUES($1,$2,$3,$4,$5)", [tenant, invoiceId, gatewayId, paymentId, paymentStatus]);
+  return { invoiceId, subscriptionId, customerId, localTenantId, paymentId, payer };
+}
+function terms(f: Fixture): AtendePrepareInput { return { operationId: randomUUID(), invoiceId: f.invoiceId, sourceId, mappingId,
+  periodStart: "2026-12-01T00:00:00.000Z", periodEnd: "2027-01-01T00:00:00.000Z", providerCustomerRef: f.payer,
+  sourceRef: "contract:fm-approved-2026", expectedProjectionSha256: null, adoptionReference: null }; }
+async function queued(f: Fixture, svc = service()) {
+  const d = await svc.prepare(context, proof, productId, terms(f));
+  const outcome = await svc.verifyAndQueue(context, proof, productId, d.id);
+  expect(outcome.state).toBe("pending"); expect(outcome.commandId).not.toBeNull(); return { decisionId: d.id, commandId: outcome.commandId! };
+}
+async function outbox(id: string) { return (await pool.query("SELECT * FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND id=$2", [tenant, id])).rows[0]; }
+async function nextInvoice(f: Fixture): Promise<Fixture> {
+  const invoiceId = (await pool.query("INSERT INTO fmcc_billing_invoice(tenant_id,product_id,customer_id,subscription_id,gateway_account_id,amount_minor,status) VALUES($1,$2,$3,$4,$5,14990,'paid') RETURNING id", [tenant, productId, f.customerId, f.subscriptionId, gatewayId])).rows[0].id as string;
+  const paymentId = "pay_" + randomUUID();
+  await pool.query("INSERT INTO fmcc_billing_provider_payment(tenant_id,invoice_id,gateway_account_id,external_payment_id,status) VALUES($1,$2,$3,$4,'received')", [tenant, invoiceId, gatewayId, paymentId]);
+  return { ...f, invoiceId, paymentId };
+}
+
+describe("Atende C04 native authority — real isolated PostgreSQL", () => {
+  beforeAll(async () => {
+    const parsed = new URL(url);
+    if (!["localhost", "127.0.0.1"].includes(parsed.hostname) || !["/fmcc", "/fmcc_billing_ci"].includes(parsed.pathname) || process.env.NODE_ENV !== "test") throw Error("isolated_postgres_required");
+    process.env.FM_COMMAND_PLATFORM_ORGANIZATION_ID = tenant;
+    productId = (await pool.query("INSERT INTO fmcc_product_definition(tenant_id,slug,name) VALUES($1,'atendevendeia','Native Atende CI') RETURNING id", [tenant])).rows[0].id;
+    foreignProduct = (await pool.query("INSERT INTO fmcc_product_definition(tenant_id,slug,name) VALUES($1,'atendevendeia','Foreign native CI') RETURNING id", [foreignTenant])).rows[0].id;
+    // Production admission is exercised with synthetic rows and fake readback; no real PSP credentials or I/O.
+    gatewayId = (await pool.query("INSERT INTO fmcc_billing_gateway_account(tenant_id,provider,environment,label,secret_ref,status) VALUES($1,'asaas','production','synthetic','vault://synthetic/asaas','enabled') RETURNING id", [tenant])).rows[0].id;
+    await pool.query("INSERT INTO fmcc_billing_product_route(tenant_id,product_id,gateway_account_id,status) VALUES($1,$2,$3,'enabled')", [tenant, productId, gatewayId]);
+    sourceId = (await pool.query(`INSERT INTO fmcc_source_definition(tenant_id,product_id,name,source_type,authoritative_domain,sync_mode,secret_ref,config,mapping_version)
+      VALUES($1,$2,'Native license C04',$3,'commercial-license','push',$4,$5,$6) RETURNING id`, [tenant, productId, ATENDE_LICENSE_SOURCE_TYPE, ATENDE_LICENSE_SECRET_REF,
+      { baseUrl: "https://atende.example.invalid" }, COMMAND_LICENSE_APPLY_SCHEMA])).rows[0].id;
+    await pool.query("INSERT INTO fmcc_billing_product_plan(tenant_id,product_id,plan_code,name,interval,amount_minor,currency,status) VALUES($1,$2,'PRO_R1','PRO frozen R1','monthly',14990,'BRL','active')", [tenant, productId]);
+    mappingId = (await service().publishMapping(context, proof, productId, { planCode: "PRO_R1", localPlanCode: "PRO", sourceRef: "offer:approved-1" })).id;
+  });
+  afterAll(async () => {
+    try {
+      for (const table of ["fmcc_audit_event", "fmcc_atende_native_license_outbox", "fmcc_atende_native_license_decision", "fmcc_atende_native_license_binding", "fmcc_atende_native_license_mapping",
+        "fmcc_billing_audit_event", "fmcc_billing_provider_payment", "fmcc_billing_invoice", "fmcc_billing_subscription", "fmcc_billing_customer_binding",
+        "fmcc_billing_customer", "fmcc_billing_product_plan", "fmcc_billing_product_route", "fmcc_billing_gateway_account", "fmcc_source_definition", "fmcc_product_definition"])
+        await pool.query(`DELETE FROM ${table} WHERE tenant_id IN ($1,$2)`, [tenant, foreignTenant]);
+    } finally { delete process.env.FM_COMMAND_PLATFORM_ORGANIZATION_ID; await pool.end(); }
+  });
+  it("enforces tenant, FM actor and immutable commercial offer before native preparation", async () => {
+    await expect(service().inspect(context, foreignProduct)).rejects.toThrow();
+    await expect(service().publishMapping({ ...context, role: "viewer" }, proof, productId, { planCode: "PRO_R1", localPlanCode: "PRO", sourceRef: "offer:approved-1" })).rejects.toThrow();
+    expect((await service().publishMapping(context, proof, productId, { planCode: "PRO_R1", localPlanCode: "PRO", sourceRef: "offer:approved-1" })).id).toBe(mappingId);
+    await expect(service().publishMapping(context, proof, productId, { planCode: "PRO_R1", localPlanCode: "BASIC", sourceRef: "offer:approved-1" })).rejects.toThrow("mapping_immutable");
+    await expect(pool.query("UPDATE fmcc_atende_native_license_mapping SET local_plan_code='BASIC' WHERE id=$1", [mappingId])).rejects.toThrow("immutable");
+    await expect(pool.query("UPDATE fmcc_billing_product_plan SET amount_minor=1 WHERE tenant_id=$1 AND product_id=$2", [tenant, productId])).rejects.toThrow("immutable");
+    const f = await fixture();
+    await expect(service().prepare(context, proof, foreignProduct, terms(f))).rejects.toThrow();
+    await expect(service().prepare(context, proof, productId, { ...terms(f), sourceId: randomUUID() })).rejects.toThrow();
+    expect((await pool.query("SELECT count(*)::int n FROM fmcc_atende_native_license_outbox WHERE invoice_id=$1", [f.invoiceId])).rows[0].n).toBe(0);
+  });
+  it("stores explicit approved periods and has idempotent preparation without accepting client outcomes", async () => {
+    const f = await fixture(), input = terms(f), svc = service();
+    const [a, b] = await Promise.all([svc.prepare(context, proof, productId, input), svc.prepare(context, proof, productId, input)]);
+    expect(a.id).toBe(b.id); expect(a.terms.periodStart).toBe(input.periodStart);
+    await expect(svc.prepare(context, proof, productId, { ...input, periodEnd: "2027-03-01T00:00:00.000Z" })).rejects.toThrow("operation_conflict");
+    await expect(pool.query("UPDATE fmcc_atende_native_license_decision SET terms=terms || '{\"periodEnd\":\"2099-01-01\"}'::jsonb WHERE id=$1", [a.id])).rejects.toThrow("immutable");
+  });
+  it("admits only paid + provider received + canonical settled readback", async () => {
+    let calls = 0;
+    const readback: AtendePaymentReadbackPort = { read: async () => { calls++; return "settled_verified"; } };
+    const svc = service(delivering, readback);
+    for (const f of [await fixture("pending", "received"), await fixture("paid", "confirmed")]) {
+      const d = await svc.prepare(context, proof, productId, terms(f));
+      await expect(svc.verifyAndQueue(context, proof, productId, d.id)).rejects.toThrow("canonical_payment_not_settled");
+    }
+    expect(calls).toBe(0);
+    const f = await fixture(), d = await svc.prepare(context, proof, productId, terms(f));
+    const confirmed = new AsaasAtendePaymentReadOnlyClient(async () => "synthetic-never-real-key", (async () => new Response(JSON.stringify({
+      id: f.paymentId, customer: f.payer, externalReference: f.invoiceId, value: 149.90, billingType: "PIX", deleted: false, status: "CONFIRMED",
+    }), { status: 200 })) as typeof fetch);
+    expect((await service(delivering, confirmed).verifyAndQueue(context, proof, productId, d.id)).state).toBe("needs_attention");
+    expect((await pool.query("SELECT count(*)::int n FROM fmcc_atende_native_license_outbox WHERE invoice_id=$1", [f.invoiceId])).rows[0].n).toBe(0);
+    expect((await svc.verifyAndQueue(context, proof, productId, d.id)).state).toBe("pending");
+  });
+  it("rejects a caller-selected payer and invalidates a canonical payer change during readback", async () => {
+    const f = await fixture(), other = await fixture();
+    let calls = 0;
+    const payment: AtendePaymentReadbackPort = { read: async (_account, expected) => {
+      calls++; expect(expected.providerCustomerRef).toBe(f.payer);
+      await pool.query("UPDATE fmcc_billing_customer SET external_customer_id=$3 WHERE tenant_id=$1 AND id=$2", [tenant, f.customerId, "cus_" + randomUUID()]);
+      return "settled_verified";
+    } };
+    const svc = service(delivering, payment);
+    await expect(svc.prepare(context, proof, productId, { ...terms(f), providerCustomerRef: other.payer })).rejects.toThrow("canonical_payer_mismatch");
+    expect(calls).toBe(0);
+    const d = await svc.prepare(context, proof, productId, terms(f));
+    expect((await svc.verifyAndQueue(context, proof, productId, d.id)).state).toBe("needs_attention");
+    expect(calls).toBe(1);
+    expect((await pool.query("SELECT count(*)::int n FROM fmcc_atende_native_license_outbox WHERE invoice_id=$1", [f.invoiceId])).rows[0].n).toBe(0);
+    await expect(svc.verifyAndQueue(context, proof, productId, d.id)).rejects.toThrow("decision_scope_changed");
+  });
+  it("invalidates evidence when a canonical payment changes during provider I/O", async () => {
+    const f = await fixture();
+    const payment: AtendePaymentReadbackPort = { read: async () => {
+      await pool.query("UPDATE fmcc_billing_provider_payment SET status='refunded' WHERE tenant_id=$1 AND invoice_id=$2", [tenant, f.invoiceId]); return "settled_verified";
+    } };
+    const svc = service(delivering, payment), d = await svc.prepare(context, proof, productId, terms(f));
+    expect((await svc.verifyAndQueue(context, proof, productId, d.id)).state).toBe("needs_attention");
+    expect((await pool.query("SELECT count(*)::int n FROM fmcc_atende_native_license_outbox WHERE invoice_id=$1", [f.invoiceId])).rows[0].n).toBe(0);
+  });
+  it("rejects sandbox preparation and payment verification before any provider I/O", async () => {
+    let calls = 0;
+    const payment: AtendePaymentReadbackPort = { read: async () => { calls++; return "settled_verified"; } };
+    const svc = service(delivering, payment), prepared = await fixture(), fresh = await fixture();
+    const decision = await svc.prepare(context, proof, productId, terms(prepared));
+    await pool.query("UPDATE fmcc_billing_gateway_account SET environment='sandbox' WHERE id=$1", [gatewayId]);
+    try {
+      await expect(svc.prepare(context, proof, productId, terms(fresh))).rejects.toThrow("canonical_scope_denied");
+      await expect(svc.verifyAndQueue(context, proof, productId, decision.id)).rejects.toThrow("canonical_scope_denied");
+      expect(calls).toBe(0);
+      expect((await pool.query("SELECT count(*)::int n FROM fmcc_atende_native_license_decision WHERE invoice_id=$1", [fresh.invoiceId])).rows[0].n).toBe(0);
+      expect((await pool.query("SELECT count(*)::int n FROM fmcc_atende_native_license_outbox WHERE invoice_id IN ($1,$2)", [fresh.invoiceId, prepared.invoiceId])).rows[0].n).toBe(0);
+    } finally { await pool.query("UPDATE fmcc_billing_gateway_account SET environment='production' WHERE id=$1", [gatewayId]); }
+  });
+  it("invalidates settled evidence if the gateway becomes sandbox during provider I/O", async () => {
+    const f = await fixture();
+    const payment: AtendePaymentReadbackPort = { read: async () => {
+      await pool.query("UPDATE fmcc_billing_gateway_account SET environment='sandbox' WHERE id=$1", [gatewayId]);
+      return "settled_verified";
+    } };
+    const svc = service(delivering, payment), d = await svc.prepare(context, proof, productId, terms(f));
+    try {
+      expect((await svc.verifyAndQueue(context, proof, productId, d.id)).state).toBe("needs_attention");
+      expect((await pool.query("SELECT count(*)::int n FROM fmcc_atende_native_license_outbox WHERE invoice_id=$1", [f.invoiceId])).rows[0].n).toBe(0);
+    } finally { await pool.query("UPDATE fmcc_billing_gateway_account SET environment='production' WHERE id=$1", [gatewayId]); }
+  });
+  it("blocks dispatch if the gateway becomes sandbox after the command was queued", async () => {
+    let calls = 0;
+    const transport: AtendeLicenseTransportPort = { exchange: async (_kind, _source, body) => { calls++; return result(body); } };
+    const f = await fixture(), svc = service(transport), q = await queued(f, svc);
+    await pool.query("UPDATE fmcc_billing_gateway_account SET environment='sandbox' WHERE id=$1", [gatewayId]);
+    try {
+      await expect(svc.dispatch(context, proof, productId, q.commandId)).rejects.toThrow("canonical_scope_denied");
+      expect(calls).toBe(0); expect((await outbox(q.commandId)).state).toBe("blocked");
+    } finally { await pool.query("UPDATE fmcc_billing_gateway_account SET environment='production' WHERE id=$1", [gatewayId]); }
+  });
+  it("preserves a historical ACK but requires review when gateway environment changes during delivery", async () => {
+    const transport: AtendeLicenseTransportPort = { exchange: async (_kind, _source, body, check) => {
+      await check(); const answer = result(body);
+      await pool.query("UPDATE fmcc_billing_gateway_account SET environment='sandbox' WHERE id=$1", [gatewayId]);
+      await check(true); return answer;
+    } };
+    const f = await fixture(), svc = service(transport), q = await queued(f, svc);
+    try {
+      expect(await svc.dispatch(context, proof, productId, q.commandId)).toMatchObject({ state: "delivered", reviewRequired: "canonical_changed_after_delivery" });
+      const o = await outbox(q.commandId); expect(o.receipt.command_id).toBe(q.commandId);
+      expect((await pool.query("SELECT review_required FROM fmcc_atende_native_license_binding WHERE id=$1", [o.license_id])).rows[0].review_required).toBe("canonical_changed_after_delivery");
+    } finally { await pool.query("UPDATE fmcc_billing_gateway_account SET environment='production' WHERE id=$1", [gatewayId]); }
+  });
+  it("revalidates invoice period and all decision bindings before admitting the command", async () => {
+    const f = await fixture(), svc = service(), d = await svc.prepare(context, proof, productId, terms(f));
+    await pool.query("UPDATE fmcc_billing_invoice SET period_end='2027-03-01T00:00:00.000Z' WHERE tenant_id=$1 AND id=$2", [tenant, f.invoiceId]);
+    await expect(svc.verifyAndQueue(context, proof, productId, d.id)).rejects.toThrow("decision_scope_changed");
+    expect((await pool.query("SELECT count(*)::int n FROM fmcc_atende_native_license_outbox WHERE invoice_id=$1", [f.invoiceId])).rows[0].n).toBe(0);
+  });
+  it("atomically stores an immutable command and isolates two local SaaS tenants", async () => {
+    const a = await fixture(), b = await fixture();
+    const [qa, qb] = await Promise.all([queued(a), queued(b)]);
+    const oa = await outbox(qa.commandId), ob = await outbox(qb.commandId);
+    expect(parseCommandLicenseApplyBody(Buffer.from(oa.body)).scope.local_tenant_id).toBe(a.localTenantId);
+    expect(parseCommandLicenseApplyBody(Buffer.from(ob.body)).scope.local_tenant_id).toBe(b.localTenantId);
+    expect(oa.license_id).not.toBe(ob.license_id);
+    await expect(pool.query("UPDATE fmcc_atende_native_license_outbox SET body='{}' WHERE id=$1", [qa.commandId])).rejects.toThrow("immutable");
+    const resultA = await service().dispatch(context, proof, productId, qa.commandId);
+    expect(resultA).toMatchObject({ state: "delivered", reviewRequired: null });
+    expect((await outbox(qb.commandId)).state).toBe("pending");
+    expect((await pool.query("SELECT last_revision FROM fmcc_atende_native_license_binding WHERE id=$1", [oa.license_id])).rows[0].last_revision).toBe(1);
+  });
+  it("rolls back command admission if its mandatory audit cannot be persisted", async () => {
+    const f = await fixture(), svc = service(), d = await svc.prepare(context, proof, productId, terms(f));
+    await pool.query(`CREATE FUNCTION synthetic_native_enqueue_audit_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF NEW.action='atende.license.command_enqueued' THEN RAISE EXCEPTION 'synthetic_enqueue_audit_failure'; END IF; RETURN NEW; END; $$`);
+    await pool.query("CREATE TRIGGER synthetic_native_enqueue_audit_failure BEFORE INSERT ON fmcc_billing_audit_event FOR EACH ROW EXECUTE FUNCTION synthetic_native_enqueue_audit_failure()");
+    try {
+      await expect(svc.verifyAndQueue(context, proof, productId, d.id)).rejects.toThrow("synthetic_enqueue_audit_failure");
+      expect((await pool.query("SELECT count(*)::int n FROM fmcc_atende_native_license_outbox WHERE invoice_id=$1", [f.invoiceId])).rows[0].n).toBe(0);
+      expect((await pool.query("SELECT proof_state FROM fmcc_atende_native_license_decision WHERE id=$1", [d.id])).rows[0].proof_state).toBe("checking");
+    } finally {
+      await pool.query("DROP TRIGGER synthetic_native_enqueue_audit_failure ON fmcc_billing_audit_event");
+      await pool.query("DROP FUNCTION synthetic_native_enqueue_audit_failure()");
+    }
+  });
+  it("does not claim or contact the receiver if its durable dispatch audit fails", async () => {
+    let sends = 0;
+    const transport: AtendeLicenseTransportPort = { exchange: async (_kind, _source, body) => { sends++; return result(body); } };
+    const f = await fixture(), svc = service(transport), q = await queued(f, svc);
+    await pool.query(`CREATE FUNCTION synthetic_native_dispatch_audit_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF NEW.action='atende.license.dispatch_started' THEN RAISE EXCEPTION 'synthetic_dispatch_audit_failure'; END IF; RETURN NEW; END; $$`);
+    await pool.query("CREATE TRIGGER synthetic_native_dispatch_audit_failure BEFORE INSERT ON fmcc_billing_audit_event FOR EACH ROW EXECUTE FUNCTION synthetic_native_dispatch_audit_failure()");
+    try {
+      await expect(svc.dispatch(context, proof, productId, q.commandId)).rejects.toThrow("synthetic_dispatch_audit_failure");
+      expect(sends).toBe(0);
+      expect(await outbox(q.commandId)).toMatchObject({ state: "pending", attempts: 0, apply_attempts: 0, claim_token: null, lease_until: null });
+    } finally {
+      await pool.query("DROP TRIGGER synthetic_native_dispatch_audit_failure ON fmcc_billing_audit_event");
+      await pool.query("DROP FUNCTION synthetic_native_dispatch_audit_failure()");
+    }
+  });
+  it("retains uncertain delivery when local finalization fails after remote apply", async () => {
+    const f = await fixture(), q = await queued(f);
+    const isolated = new PostgresAtendeLicenseRepository(pool);
+    isolated.pending = async () => [{ id: q.commandId, productId }];
+    let sends = 0;
+    const transport: AtendeLicenseTransportPort = { exchange: async (_kind, _source, body, check) => {
+      await check(false); sends++; const answer = result(body); await check(true); return answer;
+    } };
+    const svc = new AtendeNativeLicenseService(isolated, paid, transport, () => now, env);
+    await pool.query(`CREATE FUNCTION synthetic_native_finalize_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF NEW.action='atende.license.application_receipt_recorded' THEN RAISE EXCEPTION 'synthetic_finalize_failure'; END IF; RETURN NEW; END; $$`);
+    await pool.query("CREATE TRIGGER synthetic_native_finalize_failure BEFORE INSERT ON fmcc_billing_audit_event FOR EACH ROW EXECUTE FUNCTION synthetic_native_finalize_failure()");
+    try {
+      expect((await svc.runWorker()).results).toEqual([{ commandId: q.commandId, state: "unknown" }]);
+      expect(await outbox(q.commandId)).toMatchObject({ state: "unknown", apply_attempts: 1, claim_token: null, receipt: null });
+      expect(sends).toBe(1);
+      await expect(svc.dispatch(context, proof, productId, q.commandId)).rejects.toThrow("receipt_reconciliation_required");
+      expect(sends).toBe(1);
+    } finally {
+      await pool.query("DROP TRIGGER synthetic_native_finalize_failure ON fmcc_billing_audit_event");
+      await pool.query("DROP FUNCTION synthetic_native_finalize_failure()");
+    }
+    expect((await svc.reconcile(context, proof, productId, q.commandId)).state).toBe("delivered");
+    expect((await outbox(q.commandId)).apply_attempts).toBe(1);
+  });
+  it("CAS lease prevents duplicate workers and rejects a stale finalizer", async () => {
+    const f = await fixture(), q = await queued(f);
+    const claims = await Promise.allSettled([repository.claimDelivery(context, productId, q.commandId, "apply", now),
+      repository.claimDelivery(context, productId, q.commandId, "apply", now)]);
+    expect(claims.filter(c => c.status === "fulfilled")).toHaveLength(1);
+    const winner = claims.find(c => c.status === "fulfilled");
+    if (winner?.status !== "fulfilled") throw Error("claim_missing");
+    await expect(repository.finishDelivery(context, { ...winner.value, claim: randomUUID() }, result(winner.value.outbox.body), now)).rejects.toThrow("delivery_claim_lost");
+    const later = new Date(now.getTime() + 45_001);
+    await expect(repository.finishDelivery(context, winner.value, result(winner.value.outbox.body), later)).rejects.toThrow("delivery_claim_lost");
+    const readClaim = await repository.claimDelivery(context, productId, q.commandId, "receipt", later);
+    expect(readClaim.kind).toBe("receipt");
+    expect((await repository.finishDelivery(context, readClaim, result(readClaim.outbox.body), later)).state).toBe("delivered");
+  });
+  it("a lost ACK stays UNKNOWN; NOT_FOUND cannot replace or blindly replay the command", async () => {
+    const f = await fixture(); let calls = 0;
+    const lost: AtendeLicenseTransportPort = { exchange: async () => { calls++; throw Error("lost ACK after remote commit"); } };
+    const svc = service(lost), q = await queued(f, svc);
+    expect((await svc.dispatch(context, proof, productId, q.commandId)).state).toBe("unknown");
+    await expect(svc.dispatch(context, proof, productId, q.commandId)).rejects.toThrow("receipt_reconciliation_required");
+    expect(calls).toBe(1);
+    const missing = service({ exchange: async () => ({ outcome: "NOT_FOUND", receipt: null,
+      current: { revision: null, projection_sha256: null, integrity: "ABSENT" } }) });
+    expect((await missing.reconcile(context, proof, productId, q.commandId)).state).toBe("unknown");
+    const next = await nextInvoice(f);
+    await expect(service().prepare(context, proof, productId, terms(next))).rejects.toThrow("prior_command_unresolved");
+    const afterBackoff = new Date(now.getTime() + 30_001);
+    expect((await service(delivering, paid, () => afterBackoff).reconcile(context, proof, productId, q.commandId)).state).toBe("delivered");
+    expect((await outbox(q.commandId)).id).toBe(q.commandId);
+  });
+  it("recovers UNKNOWN with signed NOT_FOUND, a new settlement proof and the exact original command", async () => {
+    const f = await fixture(); let at = now, applyCalls = 0;
+    const sent: string[] = [];
+    const transport: AtendeLicenseTransportPort = { exchange: async (kind, _source, body, check) => {
+      await check();
+      if (kind === "receipt") return { outcome: "NOT_FOUND", receipt: null, current: { revision: null, projection_sha256: null, integrity: "ABSENT" } };
+      sent.push(body); applyCalls++; if (applyCalls === 1) throw Error("first ACK lost");
+      const answer = result(body); await check(true); return answer;
+    } };
+    const svc = service(transport, paid, () => at), q = await queued(f, svc);
+    expect((await svc.dispatch(context, proof, productId, q.commandId)).state).toBe("unknown");
+    await expect(svc.retryExact(context, proof, productId, q.commandId)).rejects.toThrow("apply_backoff_required");
+    expect((await svc.reconcile(context, proof, productId, q.commandId)).state).toBe("unknown");
+    await expect(svc.reconcile(context, proof, productId, q.commandId)).rejects.toThrow("receipt_backoff_required");
+    at = new Date(now.getTime() + 30_001);
+    // Even an equal millisecond timestamp cannot substitute for a new proof generation.
+    await expect(svc.retryExact(context, proof, productId, q.commandId)).rejects.toThrow("retry_exact_not_authorized");
+    expect((await svc.verifyAndQueue(context, proof, productId, q.decisionId)).state).toBe("unknown");
+    expect(await svc.retryExact(context, proof, productId, q.commandId)).toMatchObject({ state: "delivered", reviewRequired: null });
+    const o = await outbox(q.commandId);
+    expect(o.apply_attempts).toBe(2); expect(o.readback_attempts).toBe(1); expect(o.attempts).toBe(3);
+    expect(sent).toHaveLength(2); expect(sent[0]).toBe(sent[1]); expect(o.body).toBe(sent[0]);
+    expect(parseCommandLicenseApplyBody(Buffer.from(sent[1])).command_id).toBe(q.commandId);
+    expect((await pool.query("SELECT count(*)::int n FROM fmcc_atende_native_license_outbox WHERE invoice_id=$1", [f.invoiceId])).rows[0].n).toBe(1);
+  });
+  it("persists bounded apply/readback budgets and cannot bypass them with another operation", async () => {
+    const f = await fixture(); let at = now;
+    const lost: AtendeLicenseTransportPort = { exchange: async kind => {
+      if (kind === "apply") throw Error("lost ACK");
+      return { outcome: "NOT_FOUND", receipt: null, current: { revision: null, projection_sha256: null, integrity: "ABSENT" } };
+    } };
+    const svc = service(lost, paid, () => at), q = await queued(f, svc);
+    await svc.dispatch(context, proof, productId, q.commandId);
+    for (const elapsed of [30_001, 90_002]) {
+      await svc.reconcile(context, { ...proof, verifiedAt: at }, productId, q.commandId);
+      at = new Date(now.getTime() + elapsed);
+      await svc.verifyAndQueue(context, { ...proof, verifiedAt: at }, productId, q.decisionId);
+      expect((await svc.retryExact(context, { ...proof, verifiedAt: at }, productId, q.commandId)).state).toBe("unknown");
+    }
+    expect((await outbox(q.commandId)).apply_attempts).toBe(3);
+    at = new Date(now.getTime() + 210_003);
+    await svc.reconcile(context, { ...proof, verifiedAt: at }, productId, q.commandId);
+    await svc.verifyAndQueue(context, { ...proof, verifiedAt: at }, productId, q.decisionId);
+    await expect(svc.retryExact(context, { ...proof, verifiedAt: at }, productId, q.commandId)).rejects.toThrow("apply_budget_exhausted");
+    const next = await nextInvoice(f);
+    await expect(svc.prepare(context, { ...proof, verifiedAt: at }, productId, terms(next))).rejects.toThrow("prior_command_unresolved");
+    for (let i = 3; i < 12; i++) {
+      at = new Date(at.getTime() + 300_001);
+      await svc.reconcile(context, { ...proof, verifiedAt: at }, productId, q.commandId);
+    }
+    at = new Date(at.getTime() + 300_001);
+    await expect(svc.reconcile(context, { ...proof, verifiedAt: at }, productId, q.commandId)).rejects.toThrow("receipt_budget_exhausted");
+    const o = await outbox(q.commandId); expect(o.readback_attempts).toBe(12); expect(o.attempts).toBe(15);
+    await expect(pool.query("UPDATE fmcc_atende_native_license_outbox SET apply_attempts=0,attempts=readback_attempts WHERE id=$1", [q.commandId])).rejects.toThrow("budget_immutable");
+  });
+  it("retains the authenticated historical receipt if money changes after remote application", async () => {
+    const f = await fixture();
+    const changing: AtendeLicenseTransportPort = { exchange: async (_kind, _source, body, check) => {
+      await check(); const receipt = result(body);
+      await pool.query("UPDATE fmcc_billing_invoice SET status='refunded' WHERE tenant_id=$1 AND id=$2", [tenant, f.invoiceId]);
+      await check(true); return receipt;
+    } };
+    const svc = service(changing), q = await queued(f, svc);
+    expect(await svc.dispatch(context, proof, productId, q.commandId)).toMatchObject({ state: "delivered", reviewRequired: "canonical_changed_after_delivery" });
+    const o = await outbox(q.commandId); expect(o.receipt.command_id).toBe(q.commandId);
+    expect((await pool.query("SELECT review_required FROM fmcc_atende_native_license_binding WHERE id=$1", [o.license_id])).rows[0].review_required).toBe("canonical_changed_after_delivery");
+    expect((await pool.query("SELECT count(*)::int n FROM fmcc_billing_audit_event WHERE tenant_id=$1 AND subject_id=$2 AND action='atende.license.compensation_review_required'", [tenant, q.commandId])).rows[0].n).toBe(1);
+  });
+  it("allows only contiguous extension and keeps old receipt distinct from current revision after expiry", async () => {
+    const f = await fixture(), first = await queued(f); await service().dispatch(context, proof, productId, first.commandId);
+    const extension = await nextInvoice(f), extensionTerms = { ...terms(extension), periodStart: "2027-01-01T00:00:00.000Z", periodEnd: "2027-02-01T00:00:00.000Z" };
+    const d = await service().prepare(context, proof, productId, extensionTerms);
+    const q = await service().verifyAndQueue(context, proof, productId, d.id); await service().dispatch(context, proof, productId, q.commandId!);
+    const current = await outbox(q.commandId!), original = await outbox(first.commandId);
+    const historical: AtendeLicenseTransportPort = { exchange: async (_kind, _source, body, check) => {
+      await check(); const response = result(body); response.current = current.current_projection; await check(true); return response;
+    } };
+    const expired = new Date("2027-03-01T00:00:00.000Z"), lateProof = { ...proof, verifiedAt: expired };
+    expect(await service(historical, paid, () => expired).reconcile(context, lateProof, productId, first.commandId))
+      .toMatchObject({ state: "delivered", reviewRequired: null });
+    expect((await outbox(first.commandId)).receipt).toEqual(original.receipt);
+    expect((await pool.query("SELECT last_revision FROM fmcc_atende_native_license_binding WHERE id=$1", [original.license_id])).rows[0].last_revision).toBe(2);
+    const next = await nextInvoice(f);
+    await expect(service(delivering, paid, () => expired).prepare(context, lateProof, productId,
+      { ...terms(next), periodStart: "2027-02-01T00:00:00.000Z", periodEnd: "2027-04-01T00:00:00.000Z" })).rejects.toThrow("same_plan_active_extension_required");
+  });
+  it("kills dispatch and preflight after source revocation, fresh-proof expiry or disabled flags", async () => {
+    const f = await fixture(), q = await queued(f);
+    await pool.query("UPDATE fmcc_source_definition SET status='revoked' WHERE id=$1", [sourceId]);
+    try { await expect(service().dispatch(context, proof, productId, q.commandId)).rejects.toThrow("source_binding_denied"); }
+    finally { await pool.query("UPDATE fmcc_source_definition SET status='configured' WHERE id=$1", [sourceId]); }
+    expect((await outbox(q.commandId)).state).toBe("blocked");
+    expect(await service().verifyAndQueue(context, proof, productId, q.decisionId)).toMatchObject({ commandId: q.commandId, state: "pending" });
+    const stale = new Date(now.getTime() + 300_001);
+    await expect(service(delivering, paid, () => stale).dispatch(context, { ...proof, verifiedAt: stale }, productId, q.commandId)).rejects.toThrow("fresh_settlement_required");
+    const off = new AtendeNativeLicenseService(repository, paid, delivering, () => now, { NODE_ENV: "test" });
+    await expect(off.dispatch(context, proof, productId, q.commandId)).rejects.toThrow("sender_disabled");
+    expect((await outbox(q.commandId)).attempts).toBe(0);
+  });
+  it("reads one database-enforced read-only snapshot while billing changes concurrently", async () => {
+    const auditBefore = (await pool.query("SELECT count(*)::int n FROM fmcc_billing_audit_event WHERE tenant_id=$1", [tenant])).rows[0].n;
+    const client = await pool.connect(); let changed = false;
+    const snapshotPool = { connect: async () => new Proxy(client, { get(target, property) {
+      if (property === "release") return target.release.bind(target);
+      if (property !== "query") return Reflect.get(target, property);
+      return async (sql: string, parameters?: unknown[]) => {
+        const response = await target.query(sql, parameters);
+        if (!changed && sql.includes("FROM fmcc_atende_native_license_mapping")) {
+          changed = true;
+          expect((await target.query("SHOW transaction_read_only")).rows[0].transaction_read_only).toBe("on");
+          await pool.query("UPDATE fmcc_billing_product_plan SET status='inactive' WHERE tenant_id=$1 AND product_id=$2", [tenant, productId]);
+        }
+        return response;
+      };
+    } }) } as unknown as pg.Pool;
+    try {
+      const snapshot = await new PostgresAtendeLicenseRepository(snapshotPool).inspect(context, productId);
+      expect(changed).toBe(true); expect(new Date(snapshot.asOf).toISOString()).toBe(snapshot.asOf);
+      expect(snapshot.options.plans.find(plan => plan.planCode === "PRO_R1")?.status).toBe("active");
+      expect((await pool.query("SELECT status FROM fmcc_billing_product_plan WHERE tenant_id=$1 AND product_id=$2", [tenant, productId])).rows[0].status).toBe("inactive");
+      expect((await pool.query("SELECT count(*)::int n FROM fmcc_billing_audit_event WHERE tenant_id=$1", [tenant])).rows[0].n).toBe(auditBefore);
+    } finally { await pool.query("UPDATE fmcc_billing_product_plan SET status='active' WHERE tenant_id=$1 AND product_id=$2", [tenant, productId]); }
+  });
+  it("keeps exact scoped queue totals when recent command, decision and invoice lists are truncated", async () => {
+    for (let index = 0; index < 101; index++) await queued(await fixture());
+    const snapshot = await service().inspect(context, productId);
+    expect(snapshot.commands).toHaveLength(100); expect(snapshot.decisions).toHaveLength(100);
+    expect(snapshot.truncated).toMatchObject({ commands: true, decisions: true });
+    expect(snapshot.options.invoices).toHaveLength(100); expect(snapshot.options.truncated.invoices).toBe(true);
+    const totals = (await pool.query("SELECT state,count(*)::int n FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND product_id=$2 GROUP BY state", [tenant, productId])).rows;
+    for (const row of totals) expect(snapshot.deliveryTotals[row.state as keyof typeof snapshot.deliveryTotals]).toBe(row.n);
+    expect(Object.values(snapshot.deliveryTotals).reduce((sum, count) => sum + count, 0)).toBeGreaterThan(100);
+    await expect(service().inspect(context, foreignProduct)).rejects.toThrow();
+  }, 20_000);
+  it("exposes only the exact immutable receiver handoff and fails closed on corrupt command bytes", async () => {
+    const f = await fixture(), q = await queued(f), o = await outbox(q.commandId);
+    const request = parseCommandLicenseApplyBody(Buffer.from(o.body));
+    const view = await service().inspect(context, productId), command = view.commands.find(c => c.id === q.commandId);
+    expect(command?.receiverHandoff).toEqual({ scope: request.scope, licenseId: request.license_id, planBinding: request.plan_binding,
+      expectedProjectionSha256: request.expected_projection_sha256, adoptionReference: request.adoption_reference });
+    expect(command).not.toHaveProperty("body"); expect(JSON.stringify(command?.receiverHandoff)).not.toMatch(/secretFile|keyIds|approvalReference|generation/);
+    await expect(service().inspect(context, foreignProduct)).rejects.toThrow();
+    const corrupt = await fixture(), d = await service().prepare(context, proof, productId, terms(corrupt));
+    await pool.query(`INSERT INTO fmcc_atende_native_license_outbox(id,tenant_id,product_id,license_id,decision_id,invoice_id,revision,body,body_sha256)
+      VALUES($1,$2,$3,$4,$5,$6,1,'{}',$7)`, [d.command_id, tenant, productId, d.license_id, d.id, d.invoice_id, commandLicenseSha256("{}")]);
+    await expect(service().inspect(context, productId)).rejects.toThrow("outbox_integrity_invalid");
+  });
+});

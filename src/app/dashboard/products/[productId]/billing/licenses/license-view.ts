@@ -1,0 +1,228 @@
+import type { AtendeMappingInput, AtendePrepareInput } from "@/domain/billing/atende-native-license";
+import type { CommandLicensePlanCode } from "@/domain/integration/atendevendeia-license-contract";
+import type { AtendeLicenseOptions, AtendeLicenseReceiverHandoff } from "@/infrastructure/billing/postgres-atende-license-repository";
+
+export type LicenseOptions = Omit<AtendeLicenseOptions, "invoices"> & {
+  invoices: (Omit<AtendeLicenseOptions["invoices"][number], "periodEnd"> & { periodEnd: string | null })[];
+};
+export interface LicenseMappingView {
+  id: string; plan_code: string; local_plan_code: CommandLicensePlanCode;
+  mapping_revision: number; commercial_plan_revision: number;
+  catalog_version: string; catalog_sha256: string; amount_minor: string;
+  currency: string; interval: string; source_ref: string; created_at: string;
+}
+export interface LicenseDecisionView {
+  id: string; license_id: string; invoice_id: string; command_id: string;
+  terms: AtendePrepareInput & { expectedRevision: number; projectionStart: string; projectionEnd: string };
+  proof_state: string; proof_outcome: string | null; proof_revision: number;
+  proof_claimed_at: string | null; verified_at: string | null; created_at: string;
+}
+export interface LicenseCommandView {
+  id: string; license_id: string; decision_id: string; invoice_id: string;
+  revision: number; body_sha256: string; state: string; attempts: number;
+  receipt: { revision: number; applied_at: string; projection_sha256: string } | null;
+  current_projection: { revision: number | null; projection_sha256: string | null; integrity: string } | null;
+  review_required: string | null; last_error: string | null;
+  created_at: string; delivered_at: string | null; lease_until: string | null;
+  apply_attempts: number; readback_attempts: number; next_apply_at: string | null; next_receipt_at: string | null;
+  last_not_found_at: string | null; last_not_found_proof_revision: number | null;
+  receiverHandoff: AtendeLicenseReceiverHandoff;
+}
+export interface AtendeLicenseView {
+  observedAt: number;
+  asOf: string;
+  deliveryTotals: { pending: number; processing: number; unknown: number; delivered: number; blocked: number };
+  truncated: { mappings: boolean; decisions: boolean; commands: boolean };
+  mappings: LicenseMappingView[]; decisions: LicenseDecisionView[]; commands: LicenseCommandView[];
+  options: LicenseOptions;
+  capabilities: { deliveryEnabled: boolean; verificationEnabled: boolean; workerEnabled: boolean;
+    maxApplyAttempts: number; maxReceiptAttempts: number };
+}
+export type LicenseAction =
+  | { action: "publish_mapping"; input: AtendeMappingInput }
+  | { action: "prepare"; input: AtendePrepareInput }
+  | { action: "verify_and_queue"; decisionId: string }
+  | { action: "dispatch" | "reconcile" | "retry_exact"; commandId: string };
+
+const invalid = (): never => { throw new Error("license_view_unavailable"); };
+const record = (v: unknown): Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
+  ? v as Record<string, unknown> : invalid();
+const string = (v: unknown): string => typeof v === "string" && v.length <= 2048 ? v : invalid();
+const amount = (v: unknown): string => typeof v === "string" && /^\d+$/.test(v) && Number.isSafeInteger(Number(v)) ? v : invalid();
+const nullableString = (v: unknown): string | null => v === null ? null : string(v);
+const integer = (v: unknown): number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : invalid();
+const boolean = (v: unknown): boolean => typeof v === "boolean" ? v : invalid();
+function date(value: unknown): string {
+  const v = value instanceof Date ? value.toISOString() : string(value);
+  if (v.length !== 24 || !Number.isFinite(Date.parse(v)) || new Date(v).toISOString() !== v) return invalid();
+  return v;
+}
+const nullableDate = (v: unknown): string | null => v === null ? null : date(v);
+function rows<T>(value: unknown, read: (row: Record<string, unknown>) => T): T[] {
+  if (!Array.isArray(value) || value.length > 100) return invalid();
+  return value.map(v => read(record(v)));
+}
+const planCode = (v: unknown): CommandLicensePlanCode => ["BASIC", "STANDARD", "PRO", "PREMIUM"].includes(string(v))
+  ? v as CommandLicensePlanCode : invalid();
+
+/** Select only display fields. Missing/invalid data never becomes an empty or
+ * permissive UI. Dates are normalized for both SSR and the JSON refresh path. */
+export function readAtendeLicenseView(value: unknown, observedAt?: number): AtendeLicenseView {
+  const v = record(value), options = record(v.options), capabilities = record(v.capabilities);
+  const truncated = record(options.truncated), recordTruncation = record(v.truncated), totals = record(v.deliveryTotals);
+  const asOf = date(v.asOf);
+  return {
+    observedAt: observedAt ?? Date.parse(asOf), asOf,
+    deliveryTotals: { pending: integer(totals.pending), processing: integer(totals.processing), unknown: integer(totals.unknown),
+      delivered: integer(totals.delivered), blocked: integer(totals.blocked) },
+    truncated: { mappings: boolean(recordTruncation.mappings), decisions: boolean(recordTruncation.decisions), commands: boolean(recordTruncation.commands) },
+    capabilities: { deliveryEnabled: boolean(capabilities.deliveryEnabled),
+      verificationEnabled: boolean(capabilities.verificationEnabled), workerEnabled: boolean(capabilities.workerEnabled),
+      maxApplyAttempts: integer(capabilities.maxApplyAttempts), maxReceiptAttempts: integer(capabilities.maxReceiptAttempts) },
+    options: {
+      plans: rows(options.plans, p => ({ id: string(p.id), planCode: string(p.planCode), name: string(p.name),
+        amountMinor: amount(p.amountMinor), currency: string(p.currency), interval: string(p.interval), status: string(p.status) })),
+      invoices: rows(options.invoices, i => ({ id: string(i.id), customerId: string(i.customerId), customerReference: string(i.customerReference),
+        subscriptionId: string(i.subscriptionId), planCode: string(i.planCode), amountMinor: amount(i.amountMinor), currency: string(i.currency),
+        status: string(i.status), periodEnd: nullableDate(i.periodEnd), provider: string(i.provider), gatewayAccountId: string(i.gatewayAccountId),
+        paymentStatus: string(i.paymentStatus), providerCustomerRef: nullableString(i.providerCustomerRef), decisionId: nullableString(i.decisionId) })),
+      sources: rows(options.sources, s => ({ id: string(s.id), name: string(s.name), origin: string(s.origin) })),
+      truncated: { plans: boolean(truncated.plans), invoices: boolean(truncated.invoices), sources: boolean(truncated.sources) },
+    },
+    mappings: rows(v.mappings, m => ({ id: string(m.id), plan_code: string(m.plan_code), local_plan_code: planCode(m.local_plan_code),
+      mapping_revision: integer(m.mapping_revision), commercial_plan_revision: integer(m.commercial_plan_revision),
+      catalog_version: string(m.catalog_version), catalog_sha256: string(m.catalog_sha256), amount_minor: amount(m.amount_minor),
+      currency: string(m.currency), interval: string(m.interval), source_ref: string(m.source_ref), created_at: date(m.created_at) })),
+    decisions: rows(v.decisions, d => {
+      const t = record(d.terms), adoption = t.adoptionReference === null ? null : record(t.adoptionReference);
+      return { id: string(d.id), license_id: string(d.license_id), invoice_id: string(d.invoice_id), command_id: string(d.command_id),
+        proof_state: string(d.proof_state), proof_outcome: nullableString(d.proof_outcome), proof_revision: integer(d.proof_revision),
+        proof_claimed_at: nullableDate(d.proof_claimed_at),
+        verified_at: nullableDate(d.verified_at), created_at: date(d.created_at),
+        terms: { operationId: string(t.operationId), invoiceId: string(t.invoiceId), sourceId: string(t.sourceId), mappingId: string(t.mappingId),
+          periodStart: date(t.periodStart), periodEnd: date(t.periodEnd), providerCustomerRef: string(t.providerCustomerRef), sourceRef: string(t.sourceRef),
+          expectedProjectionSha256: nullableString(t.expectedProjectionSha256),
+          adoptionReference: adoption ? { adoption_id: string(adoption.adoption_id), version: integer(adoption.version) } : null,
+          expectedRevision: integer(t.expectedRevision), projectionStart: date(t.projectionStart), projectionEnd: date(t.projectionEnd) } };
+    }),
+    commands: rows(v.commands, c => {
+      const receipt = c.receipt === null ? null : record(c.receipt), projection = c.current_projection === null ? null : record(c.current_projection);
+      const handoff = record(c.receiverHandoff), scope = record(handoff.scope), plan = record(handoff.planBinding);
+      const adoption = handoff.adoptionReference === null ? null : record(handoff.adoptionReference);
+      return { id: string(c.id), license_id: string(c.license_id), decision_id: string(c.decision_id), invoice_id: string(c.invoice_id),
+        revision: integer(c.revision), body_sha256: string(c.body_sha256), state: string(c.state), attempts: integer(c.attempts),
+        review_required: nullableString(c.review_required), last_error: nullableString(c.last_error), created_at: date(c.created_at),
+        delivered_at: nullableDate(c.delivered_at), lease_until: nullableDate(c.lease_until),
+        apply_attempts: integer(c.apply_attempts), readback_attempts: integer(c.readback_attempts), next_apply_at: nullableDate(c.next_apply_at),
+        next_receipt_at: nullableDate(c.next_receipt_at), last_not_found_at: nullableDate(c.last_not_found_at),
+        last_not_found_proof_revision: c.last_not_found_proof_revision === null ? null : integer(c.last_not_found_proof_revision),
+        receiverHandoff: { scope: { command_tenant_id: string(scope.command_tenant_id), command_product_id: string(scope.command_product_id),
+          command_source_id: string(scope.command_source_id), command_customer_id: string(scope.command_customer_id),
+          customer_binding_id: string(scope.customer_binding_id), command_subscription_id: string(scope.command_subscription_id), local_tenant_id: string(scope.local_tenant_id) },
+          licenseId: string(handoff.licenseId), planBinding: { mapping_id: string(plan.mapping_id), mapping_revision: integer(plan.mapping_revision),
+            commercial_plan_code: string(plan.commercial_plan_code), commercial_plan_revision: integer(plan.commercial_plan_revision), local_plan_code: planCode(plan.local_plan_code),
+            catalog_version: string(plan.catalog_version), catalog_sha256: string(plan.catalog_sha256) },
+          expectedProjectionSha256: nullableString(handoff.expectedProjectionSha256),
+          adoptionReference: adoption ? { adoption_id: string(adoption.adoption_id), version: integer(adoption.version) } : null },
+        receipt: receipt ? { revision: integer(receipt.revision), applied_at: date(receipt.applied_at), projection_sha256: string(receipt.projection_sha256) } : null,
+        current_projection: projection ? { revision: projection.revision === null ? null : integer(projection.revision),
+          projection_sha256: nullableString(projection.projection_sha256), integrity: string(projection.integrity) } : null };
+    }),
+  };
+}
+
+export function moneyLabel(amountMinor: string, currency: string): string {
+  if (!/^\d+$/.test(amountMinor) || !Number.isSafeInteger(Number(amountMinor)) || !/^[A-Z]{3}$/.test(currency)) return "Valor indisponível";
+  return new Intl.NumberFormat("pt-BR", { style: "currency", currency }).format(Number(amountMinor) / 100);
+}
+export function dateLabel(value: string | null): string {
+  return value ? new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "medium", timeZone: "UTC" }).format(new Date(value)) + " UTC" : "Não registrado";
+}
+export function utcInput(value: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?$/.test(value)) return null;
+  const parsed = new Date(value + "Z");
+  if (!Number.isFinite(parsed.getTime())) return null;
+  const iso = parsed.toISOString();
+  const normalized = value.length === 16 ? value + ":00.000" : value.length === 19 ? value + ".000" : value.padEnd(23, "0");
+  return iso === normalized + "Z" ? iso : null;
+}
+const proofFresh = (date: string | null, now: number): boolean => date !== null && Date.parse(date) <= now && now - Date.parse(date) <= 300_000;
+const due = (date: string | null, now: number): boolean => date === null || Date.parse(date) <= now;
+export function commandActions(view: AtendeLicenseView, command: LicenseCommandView, canWrite: boolean, now = view.observedAt): ("dispatch" | "reconcile" | "retry_exact")[] {
+  if (!canWrite || !view.capabilities.deliveryEnabled) return [];
+  const applyAvailable = command.apply_attempts < view.capabilities.maxApplyAttempts && due(command.next_apply_at, now);
+  const receiptAvailable = command.readback_attempts < view.capabilities.maxReceiptAttempts && due(command.next_receipt_at, now);
+  if (command.state === "pending" && !command.review_required) return applyAvailable ? ["dispatch"] : [];
+  if (command.state === "processing") return receiptAvailable && command.lease_until && Date.parse(command.lease_until) <= now ? ["reconcile"] : [];
+  const actions: ("reconcile" | "retry_exact")[] = receiptAvailable && ["unknown", "delivered", "blocked"].includes(command.state) ? ["reconcile"] : [];
+  const decision = view.decisions.find(d => d.id === command.decision_id);
+  if (command.state === "unknown" && !command.receipt && !command.review_required && command.apply_attempts > 0 && applyAvailable &&
+    proofFresh(command.last_not_found_at, now) && command.last_not_found_proof_revision !== null && decision?.proof_state === "verified" &&
+    decision.proof_outcome === "settled_verified" && decision.proof_revision > command.last_not_found_proof_revision &&
+    proofFresh(decision.verified_at, now) && decision.verified_at! >= command.last_not_found_at!) actions.push("retry_exact");
+  return actions;
+}
+export function canVerify(view: AtendeLicenseView, decision: LicenseDecisionView, canWrite: boolean, now = view.observedAt): boolean {
+  if (!canWrite || !view.capabilities.verificationEnabled || !["prepared", "needs_attention", "verified", "checking"].includes(decision.proof_state)) return false;
+  if (decision.proof_state === "checking" && (!decision.proof_claimed_at || Date.parse(decision.proof_claimed_at) + 45_000 > now)) return false;
+  const command = view.commands.find(c => c.id === decision.command_id);
+  return !command || !command.review_required && (command.state === "pending" ||
+    command.state === "blocked" && command.apply_attempts === 0 && command.receipt === null) ||
+    command.state === "unknown" && (!command.review_required || command.review_required === "canonical_changed") &&
+      command.receipt === null && command.apply_attempts < view.capabilities.maxApplyAttempts && proofFresh(command.last_not_found_at, now);
+}
+export function licenseOrigin(value: string): string | null {
+  try {
+    const url = new URL(value.trim());
+    return url.protocol === "https:" && !url.username && !url.password && url.pathname === "/" && !url.search && !url.hash ? url.origin : null;
+  } catch { return null; }
+}
+export const deliveryLabels: Record<string, string> = { pending: "Aguardando entrega", processing: "Em processamento",
+  unknown: "Resultado incerto", delivered: "Entrega registrada", blocked: "Entrega bloqueada" };
+export const proofLabels: Record<string, string> = { prepared: "Termos preparados", checking: "Verificação em andamento",
+  verified: "Pagamento verificado", needs_attention: "Pagamento requer atenção" };
+export const proofOutcomeLabels: Record<string, string> = { settled_verified: "Liquidação verificada", unpaid_verified: "Pagamento não liquidado",
+  reversed_verified: "Reversão verificada", needs_attention: "Verificação inconclusiva" };
+export const integrityLabels: Record<string, string> = { CONSISTENT: "Projeção consistente na consulta",
+  MISMATCH: "Projeção divergente", UNMANAGED: "Assinatura local sem vínculo Command", ABSENT: "Projeção ausente" };
+
+export function readActionResult(action: LicenseAction, value: unknown): Record<string, unknown> {
+  const result = record(value);
+  if (action.action === "publish_mapping") {
+    if (!string(result.id) || result.plan_code !== action.input.planCode || result.local_plan_code !== action.input.localPlanCode || result.source_ref !== action.input.sourceRef) return invalid();
+  } else if (action.action === "prepare") {
+    if (!string(result.id) || record(result.terms).operationId !== action.input.operationId) return invalid();
+  } else if (action.action === "verify_and_queue") {
+    if (result.decisionId !== action.decisionId || !["pending", "processing", "unknown", "delivered", "blocked", "needs_attention"].includes(string(result.state)) ||
+      !(result.commandId === null || typeof result.commandId === "string" && result.commandId.length > 0)) return invalid();
+  } else if (result.commandId !== action.commandId || !["pending", "processing", "unknown", "delivered", "blocked"].includes(string(result.state)) ||
+    !(result.reviewRequired === null || typeof result.reviewRequired === "string")) return invalid();
+  return result;
+}
+
+export function failureMessage(status: number, code: unknown): string {
+  if (status === 401 || status === 403) return "Acesso não autorizado. Confira sua sessão, permissão FM e senha de reautenticação.";
+  const messages: Record<string, string> = {
+    "atende.license.payment_readback_disabled": "A verificação de pagamento está desativada pela configuração da FM.",
+    "atende.license.sender_disabled": "A entrega de licenças está desativada pela configuração da FM.",
+    "atende.license.mapping_immutable": "Este plano já possui um vínculo imutável. Consulte o vínculo publicado.",
+    "atende.license.immutable_offer_mismatch": "A oferta, a fatura ou o vínculo de plano mudou. Atualize a consulta e revise os dados.",
+    "atende.license.canonical_payment_not_settled": "A fatura e o pagamento ainda não têm quitação canônica confirmada.",
+    "atende.license.proof_in_progress": "A verificação ainda está em andamento. Atualize a consulta após o prazo de processamento.",
+    "atende.license.delivery_in_progress": "A entrega ainda está em andamento. Aguarde o prazo e consulte o recibo.",
+    "atende.license.prior_command_unresolved": "Existe uma operação anterior pendente de resolução para esta licença. Consulte o histórico.",
+    "atende.license.invoice_period_conflict": "O fim do período deve coincidir com a vigência registrada na fatura.",
+    "atende.license.same_plan_active_extension_required": "A extensão exige a mesma oferta, licença vigente e período pago contíguo.",
+    "atende.license.initial_period_not_current": "O período da primeira concessão deve estar vigente no momento da preparação.",
+    "atende.license.retry_exact_not_authorized": "A recuperação ainda exige consulta recente sem recibo e uma nova verificação financeira. Atualize o histórico.",
+    "atende.license.retry_projection_changed": "A projeção no AtendeVendeIA mudou. A recuperação exige revisão específica.",
+    "atende.license.apply_budget_exhausted": "O limite de tentativas de entrega foi atingido. Encaminhe o histórico para revisão operacional.",
+    "atende.license.receipt_budget_exhausted": "O limite de consultas de recibo foi atingido. Encaminhe o histórico para revisão operacional.",
+    "atende.license.apply_backoff_required": "Aguarde o prazo indicado para a próxima tentativa e atualize a consulta.",
+    "atende.license.receipt_backoff_required": "Aguarde o prazo indicado para a próxima consulta de recibo.",
+  };
+  return typeof code === "string" && Object.hasOwn(messages, code) ? messages[code]
+    : status === 400 ? "Confira os campos e a referência da aprovação antes de prosseguir."
+      : status === 409 ? "Os dados ou o estado da operação mudaram. Atualize a consulta e revise o histórico."
+        : "Não foi possível confirmar o resultado. Atualize a consulta antes de prosseguir; preserve o identificador da operação.";
+}

@@ -5,6 +5,8 @@ import { requirePermission, type TenantContext } from "@/domain/security/tenant-
 import { profileForSourceType, sourceMatchesAdapter, universalSaasProfileForProduct } from "@/application/integration/saas-adapter-profiles";
 import { ATENDEVENDEIA_COMMERCIAL_SOURCE_TYPE, ATENDEVENDEIA_USAGE_SOURCE_TYPE } from "@/domain/integration/atendevendeia-read-contract";
 import { validateAtendeVendeiaSource } from "@/infrastructure/integration/atendevendeia-read-transport";
+import { ATENDE_LICENSE_SOURCE_TYPE, requireAtendeLicenseAuthority, validateNativeLicenseSource } from "@/domain/billing/atende-native-license";
+import type { StepUpProof } from "@/application/security/password-step-up";
 
 export class InvalidProductSourceBindingError extends Error {
   constructor() { super("integration.product_source_binding_invalid"); }
@@ -40,7 +42,7 @@ export class SourceRegistryService {
     return this.sources.list(context.tenantId);
   }
 
-  async register(context: TenantContext, input: NewSourceDefinition): Promise<SourceDefinition> {
+  async register(context: TenantContext, input: NewSourceDefinition, proof?: StepUpProof): Promise<SourceDefinition> {
     requirePermission(context, "source:write");
     // Normalize before adapter lookup: whitespace must not route a native
     // source through the generic branch and turn it into a typed source later.
@@ -52,7 +54,10 @@ export class SourceRegistryService {
     if (input.freshnessSeconds !== undefined && (!Number.isInteger(input.freshnessSeconds) || input.freshnessSeconds < 1)) throw new Error("integration.freshness_invalid");
     const fixedBinding = profileForSourceType(input.sourceType);
     const universal = input.sourceType === UNIVERSAL_SAAS_SOURCE_TYPE;
-    if ((fixedBinding || universal) && !input.productId) {
+    const nativeLicense = input.sourceType === ATENDE_LICENSE_SOURCE_TYPE;
+    if (nativeLicense) requireAtendeLicenseAuthority(context, true, proof);
+    if (input.syncMode === "push" && !nativeLicense) throw new InvalidProductSourceBindingError();
+    if ((fixedBinding || universal || nativeLicense) && !input.productId) {
       throw new InvalidProductSourceBindingError();
     }
     if (input.productId) {
@@ -98,6 +103,15 @@ export class SourceRegistryService {
           validateAtendeVendeiaSource({ ...input, id: "preflight", tenantId: context.tenantId,
             status: "configured", mappingVersion: input.mappingVersion ?? "", config: input.config ?? {} },
           input.sourceType === ATENDEVENDEIA_COMMERCIAL_SOURCE_TYPE ? "commercial" : "usage");
+        } catch { throw new InvalidProductSourceBindingError(); }
+      }
+      if (nativeLicense) {
+        if (product.slug !== "atendevendeia") throw new InvalidProductSourceBindingError();
+        try {
+          validateNativeLicenseSource({ id: "00000000-0000-4000-8000-000000000001", tenant_id: context.tenantId,
+            product_id: product.id, source_type: input.sourceType, authoritative_domain: input.authoritativeDomain,
+            sync_mode: input.syncMode, secret_ref: input.secretRef ?? null, mapping_version: input.mappingVersion ?? "",
+            status: "configured", config: input.config ?? {} });
         } catch { throw new InvalidProductSourceBindingError(); }
       }
     }

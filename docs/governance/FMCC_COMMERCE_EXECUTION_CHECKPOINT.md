@@ -1,6 +1,40 @@
 # FMCC — CHECKPOINT COMERCIAL (2026-10-19)
 
-## Checkpoint atual — AtendeVendeIA C08/C07, 30/11/2026
+## Checkpoint de engenharia — 01/12/2026: hardening C04
+
+PRs #236 (Command) e #47 (Atende): preservar os commits anteriores e validar o par atualizado. Atende `3c5c41706045a69175541f54c62b78c4999e89bf`: geração HMAC vinculada à autoridade. Command: identidade canônica do pagador, fence pós-DNS pré-socket, resultado incerto após falha de finalização e testes negativos. Nenhuma licença, cobrança, deploy ou migration operacional executada. Aguardam CI integral do novo par, revisão e integração; C05 e C06 seguem na ordem aprovada. PR #237 permanece separada; instalação do rollback no host é gate operacional, não substituto da construção.
+
+## Checkpoint anterior — AtendeVendeIA C04 nativa, 30/11/2026
+
+D1–D4 da ADR-018 foram aprovadas expressamente pelo Diretor (“sim aprovo”),
+sobre a revisão documental `f7328026` da PR Atende #47. A unidade implementa
+mapping imutável do catálogo T12, termos pagos explícitos, prova GET de
+liquidação, binding de licença, outbox/lease, HTTPS HMAC, recibo e reconciliação,
+retry do mesmo comando com nova prova/backoff/orçamento, API e painel FM.
+
+Base Command: `3f784a698bdf15132fc6378af386fb6729ed70bf`. Base Atende:
+`1601c2c042f597e3aa49ed3b6046213dcf1a4404`. Contrato, instalação privada,
+limites e recuperação em
+[FMCC_ATENDEVENDEIA_C04_NATIVE_LICENSE_2026-11-30.md](../architecture/FMCC_ATENDEVENDEIA_C04_NATIVE_LICENSE_2026-11-30.md).
+A migração 0027 publicada permanece intacta; a 0028 consolida o domínio completo
+e recusa dados candidatos antigos sem reconciliação explícita. Ambas foram
+exercitadas somente em banco descartável. O preflight comercial do executor
+paralelo foi incorporado como diagnóstico somente leitura, preservando os
+commits publicados como ancestrais e um único contrato de concessão.
+
+A candidata contém os testes SQL, HTTP, UI/browser e contrato cruzado real
+Command → HTTPS Atende → Firestore, incluindo duas identidades locais, ACK
+perdido/reinício, adoção e divergência. Os gates das duas PRs identificam os
+SHAs finais e resultados; somente CI verde nesses HEADs permite declarar a
+entrega interna. Nenhum resultado skipped é certificado como executado.
+
+Próximo marco: fechar os gates C04 e seguir C05 de consumo/quota local.
+C04 não configura cadastros reais, credenciais, preços reais, pagamento, IAM
+ou operação. A main Command aciona implantação Contabo; a decisão de promoção
+precisa tratar esse efeito operacional. Não alterar o workflow para contorná-lo.
+A certificação integral Claude Code permanece exclusiva do final V1.0.
+
+## Histórico — AtendeVendeIA C08/C07, 30/11/2026
 
 Continuidade autorizada pelo Diretor após o fechamento da PR #44 do novo
 AtendeVendeIA (`ai-sales-saas-vendedor-ia`). Esta unidade reconcilia a PR #206

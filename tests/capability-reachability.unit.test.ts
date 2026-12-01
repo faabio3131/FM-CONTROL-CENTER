@@ -50,6 +50,7 @@ describe("FM Command capability reachability — zero órfãos", () => {
     const reachableChildRoutes = new Set([
       "/dashboard/products/[productId]",
       "/dashboard/products/[productId]/billing",
+      "/dashboard/products/[productId]/billing/licenses",
       "/dashboard/products/[productId]/assistant-plans",
       "/dashboard/products/[productId]/compensation-intents",
       "/dashboard/products/[productId]/receivables",
@@ -73,6 +74,7 @@ describe("FM Command capability reachability — zero órfãos", () => {
   it("mantém entry points explícitos para todas as subrotas humanas", () => {
     const dashboard = source("src/app/dashboard/page.tsx");
     const product = source("src/app/dashboard/products/[productId]/page.tsx");
+    const billing = source("src/app/dashboard/products/[productId]/billing/page.tsx");
     const subscriptions = source("src/app/dashboard/subscriptions/page.tsx");
     const operations = source("src/app/dashboard/operations/page.tsx");
     const alertControl = source("src/app/dashboard/alerts/alert-control-panel.tsx");
@@ -81,6 +83,7 @@ describe("FM Command capability reachability — zero órfãos", () => {
 
     expect(dashboard).toContain("/dashboard/products/${product.id}");
     expect(product).toContain("/dashboard/products/${productId}/billing");
+    expect(billing).toContain("/dashboard/products/${product.id}/billing/licenses");
     expect(product).toContain("/dashboard/products/${productId}/assistant-plans");
     expect(product).toContain("/dashboard/products/${productId}/receivables");
     expect(product).toContain("/dashboard/products/${productId}/usage");

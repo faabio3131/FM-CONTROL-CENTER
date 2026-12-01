@@ -17,6 +17,8 @@ import {
 } from "@/domain/security/tenant-context";
 import { PostgresSourceRepository } from "@/infrastructure/integration/postgres-repositories";
 import { PostgresProductRepository } from "@/infrastructure/products/postgres-product-repository";
+import { ATENDE_LICENSE_SOURCE_TYPE, AtendeLicenseDenied, requireAtendeLicenseAuthority } from "@/domain/billing/atende-native-license";
+import { StepUpRequiredError, verifyPasswordStepUp } from "@/application/security/password-step-up";
 
 function publicSource(source: SourceDefinition) {
   const { secretRef, ...safe } = source;
@@ -36,6 +38,7 @@ function securityResponse(error: unknown) {
   if (
     error instanceof TenantScopeRequiredError ||
     error instanceof PermissionDeniedError
+    || error instanceof AtendeLicenseDenied || error instanceof StepUpRequiredError
   ) {
     return NextResponse.json(
       { error: error.message },
@@ -68,7 +71,8 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
-    const context = await resolveTenantContext(await headers());
+    const requestHeaders = await headers();
+    const context = await resolveTenantContext(requestHeaders);
     const body = await request.json() as {
       productId?: unknown;
       name?: unknown;
@@ -79,6 +83,7 @@ export async function POST(request: Request) {
       mappingVersion?: unknown;
       freshnessSeconds?: unknown;
       config?: unknown;
+      password?: unknown;
     };
     if (
       typeof body.name !== "string" ||
@@ -90,10 +95,12 @@ export async function POST(request: Request) {
         { status: 400 },
       );
     }
+    const nativeLicense = body.sourceType.trim() === ATENDE_LICENSE_SOURCE_TYPE;
     if (
       body.syncMode !== "pull" &&
       body.syncMode !== "webhook" &&
-      body.syncMode !== "hybrid"
+      body.syncMode !== "hybrid" &&
+      !(body.syncMode === "push" && nativeLicense)
     ) {
       return NextResponse.json(
         { error: "integration.sync_mode_invalid" },
@@ -101,6 +108,16 @@ export async function POST(request: Request) {
       );
     }
 
+    let proof;
+    if (nativeLicense) {
+      requireAtendeLicenseAuthority(context, false);
+      if (typeof body.password !== "string") throw new StepUpRequiredError();
+      proof = await verifyPasswordStepUp(requestHeaders, body.password);
+      if (proof.userId !== context.userId) throw new StepUpRequiredError();
+      await recordAuditEvent(context, { action: "atende.license.source_registration_requested", resourceType: "integration_source",
+        resourceId: typeof body.productId === "string" ? body.productId : undefined, result: "allowed",
+        metadata: { sourceType: ATENDE_LICENSE_SOURCE_TYPE } });
+    }
     const source = await service().register(context, {
       productId:
         typeof body.productId === "string"
@@ -128,7 +145,7 @@ export async function POST(request: Request) {
         !Array.isArray(body.config)
           ? body.config as Record<string, unknown>
           : undefined,
-    });
+    }, proof);
 
     await recordAuditEvent(context, {
       action: "integration.source.registered",

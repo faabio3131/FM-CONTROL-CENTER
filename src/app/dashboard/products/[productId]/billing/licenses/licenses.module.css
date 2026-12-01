@@ -1,0 +1,33 @@
+.workspace { min-width: 0; }
+.workspace code, .workspace dd, .workspace p { overflow-wrap: anywhere; }
+.heading { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.heading > div { flex: 1 1 260px; }
+.heading button { flex: 0 0 auto; }
+.feedback { min-height: 1.5rem; }
+.feedback [data-tone="error"] { color: #ffb6b6; }
+.feedback [data-tone="success"] { color: #a8e7c8; }
+.statusList { display: flex; flex-wrap: wrap; gap: 10px 24px; padding: 0; list-style: none; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 16px; align-items: end; margin: 16px 0; padding: 0; border: 0; min-width: 0; }
+.fields label { display: grid; gap: 7px; min-width: 0; }
+.field { display: grid; gap: 7px; min-width: 0; }
+.fields input, .fields select { min-width: 0; width: 100%; }
+.legend { font-weight: 700; padding: 0; margin-bottom: 8px; }
+.adoption { min-width: 0; margin: 18px 0; border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+.check { display: flex; align-items: center; gap: 10px; }
+.check input { width: auto; flex: 0 0 auto; }
+.notice { border-left: 3px solid var(--accent, #ffad42); padding: 2px 16px; margin: 18px 0; }
+.records { list-style: none; padding: 0; display: grid; gap: 16px; }
+.records > li { min-width: 0; border-top: 1px solid var(--border); padding-top: 18px; }
+.records summary { cursor: pointer; padding: 12px 0; font-weight: 600; }
+.details { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 16px; }
+.details div { min-width: 0; }
+.details dt { color: var(--muted); font-size: .85rem; }
+.details dd { margin: 5px 0 0; }
+.reviewForm { display: grid; gap: 14px; margin-top: 18px; }
+.reviewForm > label { display: grid; gap: 8px; max-width: 440px; }
+@media (max-width: 600px) {
+  .heading button { width: 100%; }
+  .workspace button { white-space: normal; }
+  .workspace fieldset { padding-inline: 0; }
+  .adoption { border-inline: 0; }
+}

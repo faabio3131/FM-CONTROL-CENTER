@@ -1,0 +1,62 @@
+import { randomUUID } from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
+import { AsaasAtendePaymentReadOnlyClient } from "../src/infrastructure/billing/asaas-atende-payment-readonly-client";
+
+const invoiceId = randomUUID();
+const paymentScope = { tenantId: "native-synthetic-fm", gatewayAccountId: randomUUID(), provider: "asaas" as const,
+  environment: "production" as const, secretRef: "env:FMCC_ASAAS_SYNTHETIC_C04_SECRET" };
+const expectation = { paymentId: "pay_synthetic", providerCustomerRef: "cus_synthetic", invoiceId, amountMinor: 1000, currency: "BRL" };
+
+describe("native Asaas GET financial authority", () => {
+  const payment = { id: expectation.paymentId, customer: expectation.providerCustomerRef, externalReference: invoiceId,
+    value: 10, currency: "BRL", deleted: false, billingType: "PIX", status: "RECEIVED", refunds: [] };
+  function adapter(body: unknown, status = 200) {
+    const http = vi.fn<typeof fetch>(async () => new Response(JSON.stringify(body), { status }));
+    const secrets = vi.fn(async () => "synthetic-provider-token-never-real");
+    return { http, secrets, client: new AsaasAtendePaymentReadOnlyClient(secrets, http) };
+  }
+  it("attests only RECEIVED with the exact account, payer, payment, invoice and BRL amount", async () => {
+    const { client, http, secrets } = adapter(payment);
+    await expect(client.read(paymentScope, expectation)).resolves.toBe("settled_verified");
+    expect(secrets).toHaveBeenCalledWith(paymentScope); expect(http).toHaveBeenCalledOnce();
+    expect(http.mock.calls[0][0]).toBe("https://api.asaas.com/v3/payments/pay_synthetic");
+    expect(http.mock.calls[0][1]).toMatchObject({ method: "GET", redirect: "error", cache: "no-store" });
+    expect(http.mock.calls[0][1]).not.toHaveProperty("body");
+  });
+  it.each(["CONFIRMED", "RECEIVED_IN_CASH", "PARTIALLY_REFUNDED", "CHARGEBACK_REQUESTED", "UNKNOWN"])("does not turn %s into a settled grant source", async status => {
+    await expect(adapter({ ...payment, status }).client.read(paymentScope, expectation)).resolves.toBe("needs_attention");
+  });
+  it.each([{ id: "pay_foreign" }, { customer: "cus_foreign" }, { externalReference: randomUUID() }, { value: 10.01 },
+    { value: "10.00" }, { currency: "USD" }, { deleted: true }, { billingType: "UNKNOWN" }])("rejects mismatched payment evidence %j", async changed => {
+    await expect(adapter({ ...payment, ...changed }).client.read(paymentScope, expectation)).rejects.toThrow("atende.payment_readback_unavailable");
+  });
+  it("invalidates disputes, partial refunds, wrong provider and oversized responses", async () => {
+    for (const changed of [{ chargeback: {} }, { refunds: [{ value: 1 }] }]) {
+      await expect(adapter({ ...payment, ...changed }).client.read(paymentScope, expectation)).resolves.toBe("needs_attention");
+    }
+    const { client, secrets } = adapter(payment);
+    await expect(client.read({ ...paymentScope, provider: "other" as "asaas" }, expectation)).rejects.toThrow();
+    expect(secrets).not.toHaveBeenCalled();
+    await expect(adapter({ ...payment, oversized: "x".repeat(65_536) }).client.read(paymentScope, expectation)).rejects.toThrow("atende.payment_readback_unavailable");
+  });
+  it.each([{ billingType: ["PIX"] }, { billingType: null }, { billingType: { value: "PIX" } },
+    { billingType: 1 }, { billingType: true }])("rejects a non-string billingType instead of coercing it: %j", async ({ billingType }) => {
+    await expect(adapter({ ...payment, billingType }).client.read(paymentScope, expectation)).rejects.toThrow("atende.payment_readback_unavailable");
+  });
+  it.each([{ redirected: true, url: "https://api.asaas.com/v3/payments/pay_synthetic" },
+    { redirected: false, url: "https://other.invalid/v3/payments/pay_synthetic" }])("rejects a changed response origin or redirected transport %j", async metadata => {
+    const http = vi.fn<typeof fetch>(async () => {
+      const response = new Response(JSON.stringify(payment), { status: 200 });
+      Object.defineProperties(response, { redirected: { value: metadata.redirected }, url: { value: metadata.url } });
+      return response;
+    });
+    const client = new AsaasAtendePaymentReadOnlyClient(async () => "synthetic-provider-token-never-real", http);
+    await expect(client.read(paymentScope, expectation)).rejects.toThrow("atende.payment_readback_unavailable");
+    expect(http).toHaveBeenCalledOnce();
+  });
+  it("denies a non-BRL canonical expectation before resolving a credential or contacting Asaas", async () => {
+    const { client, secrets, http } = adapter(payment);
+    await expect(client.read(paymentScope, { ...expectation, currency: "USD" })).rejects.toThrow("atende.payment_readback_unavailable");
+    expect(secrets).not.toHaveBeenCalled(); expect(http).not.toHaveBeenCalled();
+  });
+});
