@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { setTimeout as waitForSessionClose } from "node:timers/promises";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -41,10 +42,24 @@ describe.skipIf(!databaseUrl)("C04 published0027 to consolidated0028 — isolate
   afterAll(async () => {
     await pool?.end();
     if (admin) {
-      try { await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`); }
+      try {
+        // pg-pool can resolve end() before the server has finished closing its
+        // last idle socket. FORCE at this point can emit an asynchronous 57P01
+        // after all assertions passed. Observe actual session removal instead;
+        // never kill a connection or suppress an unhandled database error.
+        const deadline = Date.now() + 5_000;
+        for (;;) {
+          const sessions = await admin.query<{ count: number }>(
+            "SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname=$1", [databaseName]);
+          if (sessions.rows[0].count === 0) break;
+          if (Date.now() >= deadline) throw Error("isolated_migration_sessions_did_not_close");
+          await waitForSessionClose(25);
+        }
+        await admin.query(`DROP DATABASE IF EXISTS "${databaseName}"`);
+      }
       finally { await admin.end(); }
     }
-  });
+  }, 10_000);
 
   it("preserves the exact previously published migration and snapshot", () => {
     const digest = (path: string) => createHash("sha256").update(readFileSync(resolve(path))).digest("hex");
