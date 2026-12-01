@@ -1,18 +1,17 @@
 name: Deploy Command to Contabo
 
-# Deploy COM APROVAÇÃO: dispara a cada merge na main (ou manualmente com um SHA), mas o job
-# só roda depois que o dono aprovar o ambiente "production-contabo" (Settings > Environments).
-# Sem aprovação nada é publicado.
+# Merge de engenharia nunca publica automaticamente. O disparo manual exige
+# confirmação explícita e SHA exato, preservando o ambiente production-contabo.
+# A revisão do ambiente, quando disponível, continua sendo uma trava adicional.
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - "**.md"
-      - "docs/**"
   workflow_dispatch:
     inputs:
       sha:
         description: "SHA completo (40 caracteres) de um commit que já está na main"
+        required: true
+        type: string
+      confirmation:
+        description: "Digite DEPLOY_COMMAND para confirmar a publicação autorizada"
         required: true
         type: string
 
@@ -25,12 +24,12 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.confirmation == 'DEPLOY_COMMAND'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: production-contabo
     env:
-      DEPLOY_SHA: ${{ inputs.sha || github.sha }}
+      DEPLOY_SHA: ${{ inputs.sha }}
       DEPLOY_HOST: ${{ vars.CONTABO_HOST }}
       DEPLOY_KNOWN_HOSTS: ${{ vars.CONTABO_SSH_KNOWN_HOSTS }}
       DEPLOY_KEY: ${{ secrets.CONTABO_DEPLOY_SSH_KEY }}

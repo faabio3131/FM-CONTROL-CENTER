@@ -28,6 +28,29 @@ jobs:
           bash -n deploy/contabo/deploy-app
           bash -n deploy/contabo/install.sh
           bash -n deploy/contabo/test-deploy-gate.sh
-          shellcheck deploy/contabo/deploy-gate deploy/contabo/deploy-app deploy/contabo/install.sh deploy/contabo/test-deploy-gate.sh
+          bash -n deploy/contabo/test-deploy-app.sh
+          bash -n deploy/contabo/test-deploy-rollback.sh
+          shellcheck deploy/contabo/deploy-gate deploy/contabo/deploy-app deploy/contabo/install.sh deploy/contabo/test-deploy-gate.sh deploy/contabo/test-deploy-app.sh deploy/contabo/test-deploy-rollback.sh
+      - name: Verify manual-only production promotion gate
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          source = Path(".github/workflows/deploy-contabo-command.yml").read_text()
+          triggers = source.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+          assert re.findall(r"^  ([a-z_]+):", triggers, re.M) == ["workflow_dispatch"]
+          assert "required: true" in triggers and "confirmation:" in triggers
+          assert "github.event_name == 'workflow_dispatch'" in source
+          assert "github.ref == 'refs/heads/main'" in source
+          assert "inputs.confirmation == 'DEPLOY_COMMAND'" in source
+          assert "environment: production-contabo" in source
+          assert "DEPLOY_SHA: ${{ inputs.sha }}" in source
+          assert "StrictHostKeyChecking=yes" in source
+          print("MANUAL_PRODUCTION_GATE_OK")
+          PY
       - name: Reject hostile SSH payloads without server access
         run: bash deploy/contabo/test-deploy-gate.sh
+      - name: Verify migration admission and rollback without server access
+        run: |
+          bash deploy/contabo/test-deploy-app.sh
+          bash deploy/contabo/test-deploy-rollback.sh
