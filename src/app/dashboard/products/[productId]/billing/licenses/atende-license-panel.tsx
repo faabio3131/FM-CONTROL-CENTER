@@ -31,13 +31,14 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
   const [mappingApproval, setMappingApproval] = useState("");
   const [invoiceId, setInvoiceId] = useState(""), [mappingId, setMappingId] = useState(""), [sourceId, setSourceId] = useState("");
   const [periodStart, setPeriodStart] = useState(""), [periodEnd, setPeriodEnd] = useState("");
-  const [payer, setPayer] = useState(""), [termsApproval, setTermsApproval] = useState("");
+  const [termsApproval, setTermsApproval] = useState("");
   const [adopt, setAdopt] = useState(false), [adoptionId, setAdoptionId] = useState("");
   const [adoptionVersion, setAdoptionVersion] = useState(""), [projectionHash, setProjectionHash] = useState("");
   const reviewHeading = useRef<HTMLHeadingElement>(null), inFlight = useRef(false);
   const endpoint = `/api/billing/products/${encodeURIComponent(productId)}/atende-licenses`;
   const locked = busy || review !== null;
   const invoice = view?.options.invoices.find(i => i.id === invoiceId);
+  const payer = invoice?.providerCustomerRef ?? "";
   const invoiceMappings = view?.mappings.filter(m => m.plan_code === invoice?.planCode &&
     m.amount_minor === invoice.amountMinor && m.currency === invoice.currency) ?? [];
   const unboundPlans = view?.options.plans.filter(p => p.status === "active" && !view.mappings.some(m => m.plan_code === p.planCode)) ?? [];
@@ -115,7 +116,7 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
     event.preventDefault();
     const start = utcInput(periodStart), end = invoice?.periodEnd ?? utcInput(periodEnd);
     const mapping = invoiceMappings.find(m => m.id === mappingId), source = view?.options.sources.find(s => s.id === sourceId);
-    if (!invoice || invoice.decisionId || !mapping || !source || !start || !end || start >= end) {
+    if (!invoice || invoice.decisionId || !payer || !mapping || !source || !start || !end || start >= end) {
       setFeedback({ tone: "error", text: "Selecione fatura, vínculo e fonte válidos. Confira o início e o fim exclusivo do período em UTC." }); return;
     }
     const input: AtendePrepareInput = { operationId: crypto.randomUUID(), invoiceId: invoice.id, sourceId: source.id,
@@ -290,7 +291,7 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
             <legend className={styles.legend}>Dados da preparação</legend>
             <label>Fatura cadastrada<select required value={invoiceId} onChange={e => {
               const next = view.options.invoices.find(i => i.id === e.target.value);
-              setInvoiceId(e.target.value); setMappingId(""); setPayer(next?.providerCustomerRef ?? "");
+              setInvoiceId(e.target.value); setMappingId("");
               setPeriodStart(""); setPeriodEnd(next?.periodEnd?.slice(0, -1) ?? "");
             }}><option value="">Selecione a fatura</option>{view.options.invoices.filter(i => !i.decisionId).map(i =>
               <option key={i.id} value={i.id}>{i.customerReference} · {i.planCode} · {moneyLabel(i.amountMinor, i.currency)} · {i.id}</option>)}</select></label>
@@ -307,8 +308,8 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
                 onChange={e => setPeriodEnd(e.target.value)} />{invoice?.periodEnd ? <small id="license-period-end-help">Fim obtido da fatura cadastrada.</small> : null}</div>
             <div className={styles.field}><label htmlFor="license-payer">Pagador Asaas aprovado para esta fatura</label>
               <input id="license-payer" required value={payer} pattern="cus_[A-Za-z0-9_\-]{1,128}" maxLength={132}
-                placeholder="cus_…" aria-describedby="license-payer-help" onChange={e => setPayer(e.target.value)} />
-              <small id="license-payer-help">Use a referência revisada do pagador no Asaas.</small></div>
+                placeholder="Não cadastrado" aria-describedby="license-payer-help" readOnly />
+              <small id="license-payer-help">Referência canônica do cliente financeiro. Se ausente, regularize o cadastro antes de preparar a licença.</small></div>
             <label>Referência da aprovação do período e pagador<input required value={termsApproval} minLength={3} maxLength={256}
               pattern="[A-Za-z0-9][A-Za-z0-9._:#\x2f\x2d]{2,255}" placeholder="Ata, chamado ou documento aprovado" onChange={e => setTermsApproval(e.target.value)} /></label>
           </fieldset>

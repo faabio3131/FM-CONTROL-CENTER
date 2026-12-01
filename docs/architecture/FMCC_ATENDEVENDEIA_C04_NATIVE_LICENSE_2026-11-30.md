@@ -6,7 +6,7 @@ F07/F14/F17; não reinicia o Plano Mestre F00–F22.
 ## Decisão e estado da engenharia
 
 O Diretor Fábio aprovou expressamente D1–D4 da
-[ADR-018 do AtendeVendeIA](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/blob/9855ce3adf0131ca6c5ecd6af9195d6bfa31dd89/docs/ADR-018_COMMAND_C04_NATIVE_LICENSE_CONTRACT.md)
+[ADR-018 do AtendeVendeIA](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/blob/3c5c41706045a69175541f54c62b78c4999e89bf/docs/ADR-018_COMMAND_C04_NATIVE_LICENSE_CONTRACT.md)
 ao responder **“sim aprovo”** nesta sessão. Objeto do aceite: PR #47, revisão
 documental `f7328026ddcc42cd24fc713a05ac4fbe7ba3964f`. Este documento registra a
 aprovação recebida na conversa; não atribui ao Diretor um comentário GitHub.
@@ -265,3 +265,8 @@ C06 trata lifecycle. A leitura C07/C08 não certifica esses domínios. A auditor
 independente integral Claude Code continua reservada ao encerramento V1.0.
 Merge na main do Command aciona o workflow Contabo: a promoção precisa tratar
 esse efeito operacional, sem desabilitar ou contornar a implantação.
+
+
+## Hardening C04 — 01/12/2026
+
+A referência `cus_` do pagador deve ser a identidade externa já cadastrada no cliente financeiro canônico, no tenant da fatura. O campo na UI é somente leitura e a API valida a igualdade; o readback usa o valor do banco, incluindo-o no fingerprint revalidado. Não há nova autoridade de pagador. Referência não cadastrada ou divergente bloqueia a concessão. O HMAC inclui a geração decimal obrigatória do emissor; o corpo imutável, nonce durável e recibo permanecem. A autorização financeira, claim, prazo e chave são revalidados imediatamente após DNS e antes de abrir o socket, e o fence posterior distingue evidência histórica de autorização nova. Falha de finalização local mantém resultado incerto e não autoriza novo apply; o worker observa o estado durável e nunca presume bloqueio. Testes negativos adicionados; certificação do novo par depende da CI exata.

@@ -17,6 +17,7 @@ export interface AtendeCanonical {
   tenant_id: string; product_id: string; product_slug: string; product_status: string;
   invoice_id: string; invoice_status: string; invoice_amount: string; currency: string; invoice_period_end: Date | null;
   invoice_created_at: Date; subscription_id: string; subscription_status: string; customer_id: string;
+  provider_customer_ref: string;
   customer_binding_id: string; local_tenant_id: string; plan_id: string; plan_code: string; plan_name: string;
   plan_amount: string; plan_currency: string; plan_interval: string; plan_status: string;
   gateway_account_id: string; gateway_provider: string; gateway_environment: "sandbox" | "production";
@@ -96,6 +97,7 @@ function canonicalAuthority(c: AtendeCanonical, paid: boolean, historical = fals
     !licenseId(c.local_tenant_id)) deny("canonical_scope_denied");
   validateNativeLicenseSource(c.source);
   if (historical) return;
+  if (!/^cus_[A-Za-z0-9_-]{1,128}$/.test(c.provider_customer_ref)) deny("canonical_payer_missing");
   if (c.gateway_status !== "enabled" || c.route_status !== "enabled" ||
     c.route_gateway_id !== c.gateway_account_id || c.payment_gateway_id !== c.gateway_account_id ||
     !["pending", "active"].includes(c.subscription_status) || c.gateway_provider !== "asaas" ||
@@ -134,6 +136,7 @@ export class PostgresAtendeLicenseRepository {
     const result = await tx.query<AtendeCanonical>(`SELECT i.tenant_id,i.product_id,p.slug product_slug,p.status product_status,
       i.id invoice_id,i.status invoice_status,i.amount_minor::text invoice_amount,i.currency,i.period_end invoice_period_end,
       i.created_at invoice_created_at,s.id subscription_id,s.status subscription_status,i.customer_id,
+      c.external_customer_id provider_customer_ref,
       cb.id customer_binding_id,cb.external_tenant_id local_tenant_id,pl.id plan_id,pl.plan_code,pl.name plan_name,
       pl.amount_minor::text plan_amount,pl.currency plan_currency,pl.interval plan_interval,pl.status plan_status,
       g.id gateway_account_id,g.provider gateway_provider,g.environment gateway_environment,g.status gateway_status,
@@ -145,6 +148,7 @@ export class PostgresAtendeLicenseRepository {
       FROM fmcc_billing_invoice i
       JOIN fmcc_product_definition p ON p.tenant_id=i.tenant_id AND p.id=i.product_id
       JOIN fmcc_billing_subscription s ON s.tenant_id=i.tenant_id AND s.id=i.subscription_id AND s.product_id=i.product_id AND s.customer_id=i.customer_id
+      JOIN fmcc_billing_customer c ON c.tenant_id=i.tenant_id AND c.id=i.customer_id
       JOIN fmcc_billing_customer_binding cb ON cb.tenant_id=i.tenant_id AND cb.product_id=i.product_id AND cb.customer_id=i.customer_id
       JOIN fmcc_billing_product_plan pl ON pl.tenant_id=i.tenant_id AND pl.product_id=i.product_id AND pl.plan_code=s.plan_code
       JOIN fmcc_atende_native_license_mapping approved ON approved.tenant_id=i.tenant_id AND approved.product_id=i.product_id
@@ -154,7 +158,7 @@ export class PostgresAtendeLicenseRepository {
       JOIN fmcc_billing_provider_payment pay ON pay.tenant_id=i.tenant_id AND pay.invoice_id=i.id
       JOIN fmcc_source_definition src ON src.tenant_id=i.tenant_id AND src.product_id=i.product_id AND src.id=$4
       WHERE i.tenant_id=$1 AND i.product_id=$2 AND i.id=$3
-      FOR UPDATE OF i,s,cb,pl,g,r,pay,p,src`, [tenant, product, invoice, source]);
+      FOR UPDATE OF i,s,c,cb,pl,g,r,pay,p,src`, [tenant, product, invoice, source]);
     if (result.rows.length !== 1) deny("canonical_scope_denied");
     return result.rows[0];
   }
@@ -174,6 +178,7 @@ export class PostgresAtendeLicenseRepository {
     if (nativeFingerprint(c.source) !== d.source_snapshot_hash || b.source_id !== c.source.id ||
       b.customer_id !== c.customer_id || b.customer_binding_id !== c.customer_binding_id ||
       b.subscription_id !== c.subscription_id || b.local_tenant_id !== c.local_tenant_id ||
+      d.terms.providerCustomerRef !== c.provider_customer_ref ||
       (c.invoice_period_end !== null && c.invoice_period_end.toISOString() !== d.terms.periodEnd)) deny("decision_scope_changed");
   }
   async publishMapping(context: TenantContext, productId: string, input: AtendeMappingInput): Promise<MappingRow> {
@@ -213,6 +218,7 @@ export class PostgresAtendeLicenseRepository {
       }
       const c = await this.canonical(tx, context.tenantId, productId, input.invoiceId, input.sourceId);
       canonicalAuthority(c, false);
+      if (input.providerCustomerRef !== c.provider_customer_ref) deny("canonical_payer_mismatch");
       const mapping = await this.mapping(tx, context.tenantId, productId, input.mappingId); frozenMapping(c, mapping);
       if (c.invoice_period_end && c.invoice_period_end.toISOString() !== input.periodEnd) deny("invoice_period_conflict");
       let binding = (await tx.query<BindingRow>("SELECT * FROM fmcc_atende_native_license_binding WHERE tenant_id=$1 AND product_id=$2 AND local_tenant_id=$3 FOR UPDATE", [context.tenantId, productId, c.local_tenant_id])).rows[0];
@@ -451,6 +457,24 @@ export class PostgresAtendeLicenseRepository {
       return { commandId: o.id, state: "delivered", reviewRequired: review };
     });
   }
+  /** A lost local commit acknowledgement cannot establish that remote application failed.
+   * Fence recovery by the original claim; never overwrite a newer claimant or receipt. */
+  async markDeliveryUncertain(context: TenantContext, claim: AtendeDeliveryClaim): Promise<void> {
+    await this.tx(async tx => {
+      await this.lock(tx, context.tenantId, claim.outbox.product_id);
+      const changed = await tx.query(`UPDATE fmcc_atende_native_license_outbox
+        SET state=CASE WHEN receipt IS NULL THEN 'unknown' ELSE 'delivered' END,
+          claim_token=NULL,lease_until=NULL,last_error='delivery_finalization_unknown'
+        WHERE tenant_id=$1 AND product_id=$2 AND id=$3 AND state='processing' AND claim_token=$4 RETURNING id`,
+        [context.tenantId, claim.outbox.product_id, claim.outbox.id, claim.claim]);
+      if (changed.rowCount) await this.audit(tx, context, "delivery_finalization_unknown", claim.outbox.id);
+    });
+  }
+  async observeWorkerOutcome(tenant: string, product: string, command: string): Promise<string> {
+    const row = (await this.pool.query<{ state: string }>(`SELECT state FROM fmcc_atende_native_license_outbox
+      WHERE tenant_id=$1 AND product_id=$2 AND id=$3`, [tenant, product, command])).rows[0];
+    return row && ["blocked", "delivered", "pending"].includes(row.state) ? row.state : "unknown";
+  }
   async pending(tenant: string, limit = 10): Promise<{ id: string; productId: string }[]> {
     const rows = await this.pool.query<{ id: string; productId: string }>(`SELECT id,product_id AS "productId"
       FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND state='pending' ORDER BY created_at LIMIT $2`, [tenant, Math.min(10, Math.max(1, limit))]);
@@ -504,7 +528,36 @@ export class PostgresAtendeLicenseRepository {
       const invoices = (await client.query<AtendeLicenseOptions["invoices"][number]>(`SELECT i.id,i.customer_id AS "customerId",
         c.external_customer_id AS "customerReference",i.subscription_id AS "subscriptionId",s.plan_code AS "planCode",
         i.amount_minor::text AS "amountMinor",i.currency,i.status,i.period_end AS "periodEnd",g.provider,
-        i.gateway_account_id AS "gatewayAccountId",pay.status AS "paymentStatus",d.terms->>'providerCustomerRef' AS "providerCustomerRef",d.id AS "decisionId"
+        i.gateway_account_id AS "gatewayAccountId",pay.status AS "paymentStatus",CASE WHEN c.external_customer_id ~ '^cus_[A-Za-z0-9_-]{1,128},d.id AS "decisionId"
+        FROM fmcc_billing_invoice i JOIN fmcc_billing_customer c ON c.tenant_id=i.tenant_id AND c.id=i.customer_id
+        JOIN fmcc_billing_subscription s ON s.tenant_id=i.tenant_id AND s.id=i.subscription_id AND s.product_id=i.product_id AND s.customer_id=i.customer_id
+        JOIN fmcc_billing_gateway_account g ON g.tenant_id=i.tenant_id AND g.id=i.gateway_account_id
+        JOIN fmcc_billing_provider_payment pay ON pay.tenant_id=i.tenant_id AND pay.invoice_id=i.id
+        LEFT JOIN fmcc_atende_native_license_decision d ON d.tenant_id=i.tenant_id AND d.invoice_id=i.id
+        WHERE i.tenant_id=$1 AND i.product_id=$2 ORDER BY i.created_at DESC,i.id DESC LIMIT 101`, [context.tenantId, productId])).rows;
+      const rawSources = (await client.query<NativeLicenseSource & { name: string }>(`SELECT * FROM fmcc_source_definition
+        WHERE tenant_id=$1 AND product_id=$2 AND source_type='atendevendeia-license-v1' ORDER BY name,id LIMIT 101`, [context.tenantId, productId])).rows;
+      const sources = rawSources.filter(source => { try { validateNativeLicenseSource(source); return true; } catch { return false; } })
+        .map(source => ({ id: source.id, name: source.name, origin: validateNativeLicenseSource(source) }));
+      const options: AtendeLicenseOptions = { plans: plans.slice(0, 100), invoices: invoices.slice(0, 100), sources: sources.slice(0, 100),
+        truncated: { plans: plans.length > 100, invoices: invoices.length > 100, sources: rawSources.length > 100 } };
+      const deliveryTotals = { pending: 0, processing: 0, unknown: 0, delivered: 0, blocked: 0 };
+      const totals = (await client.query<{ state: string; total: string }>(`SELECT state,count(*)::text AS total
+        FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND product_id=$2 GROUP BY state`, [context.tenantId, productId])).rows;
+      for (const row of totals) {
+        const total = Number(row.total);
+        if (!Object.hasOwn(deliveryTotals, row.state) || !Number.isSafeInteger(total) || total < 0) deny("outbox_integrity_invalid", 503);
+        deliveryTotals[row.state as keyof typeof deliveryTotals] = total;
+      }
+      const asOf = new Date(valid.rows[0].as_of).toISOString();
+      await client.query("COMMIT");
+      return { asOf, deliveryTotals, mappings: mappings.slice(0, 100), decisions: decisions.slice(0, 100), commands: commands.slice(0, 100), options,
+        truncated: { mappings: mappings.length > 100, decisions: decisions.length > 100, commands: commands.length > 100 } };
+    } catch (error) { await client.query("ROLLBACK"); throw error; }
+    finally { client.release(); }
+  }
+}
+ THEN c.external_customer_id ELSE NULL END AS "providerCustomerRef",d.id AS "decisionId"
         FROM fmcc_billing_invoice i JOIN fmcc_billing_customer c ON c.tenant_id=i.tenant_id AND c.id=i.customer_id
         JOIN fmcc_billing_subscription s ON s.tenant_id=i.tenant_id AND s.id=i.subscription_id AND s.product_id=i.product_id AND s.customer_id=i.customer_id
         JOIN fmcc_billing_gateway_account g ON g.tenant_id=i.tenant_id AND g.id=i.gateway_account_id

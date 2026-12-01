@@ -42,7 +42,7 @@ export class AtendeNativeLicenseService {
       outcome = await Promise.race([this.payments.read({ tenantId: context.tenantId,
         gatewayAccountId: c.gateway_account_id, provider: "asaas", environment: c.gateway_environment,
         secretRef: c.gateway_secret_ref }, { paymentId: c.payment_id, invoiceId: c.invoice_id,
-        providerCustomerRef: claim.decision.terms.providerCustomerRef, amountMinor: Number(c.invoice_amount), currency: c.currency }),
+        providerCustomerRef: c.provider_customer_ref, amountMinor: Number(c.invoice_amount), currency: c.currency }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("readback_deadline")), 10_000); })]);
     } catch { outcome = "needs_attention"; } finally { if (timer) clearTimeout(timer); }
     if (this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED !== "true") outcome = "needs_attention";
@@ -76,7 +76,12 @@ export class AtendeNativeLicenseService {
         await this.repository.revalidateDelivery(context, claim, this.clock(), postIO);
       });
     } catch { /* No error response, timeout or failed post-I/O fence proves absence of commit. */ }
-    return this.repository.finishDelivery(context, claim, result, this.clock());
+    try { return await this.repository.finishDelivery(context, claim, result, this.clock()); }
+    catch (error) {
+      try { await this.repository.markDeliveryUncertain(context, claim); }
+      catch { /* If persistence is unavailable, the durable lease still prevents blind resend. */ }
+      throw error;
+    }
   }
   /** Called exclusively by the dedicated authenticated internal route. The caller
    * cannot supply a tenant, actor, URL, command body or arbitrary retry policy. */
@@ -90,7 +95,11 @@ export class AtendeNativeLicenseService {
     const results: { commandId: string; state: string }[] = [];
     for (const item of await this.repository.pending(tenantId)) {
       try { results.push(await this.deliver(context, item.productId, item.id, "apply")); }
-      catch { results.push({ commandId: item.id, state: "blocked" }); }
+      catch {
+        let state = "unknown";
+        try { state = await this.repository.observeWorkerOutcome(tenantId, item.productId, item.id); } catch { /* No evidence of outcome. */ }
+        results.push({ commandId: item.id, state });
+      }
     }
     return { processed: results.length, results };
   }

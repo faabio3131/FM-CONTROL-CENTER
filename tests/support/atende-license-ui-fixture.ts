@@ -22,7 +22,7 @@ export function licenseUiFixture(): AtendeLicenseView {
       ],
       invoices: [{ id: uiId(6), customerId: uiId(9), customerReference: "Cliente de teste", subscriptionId: uiId(10),
         planCode: "BASIC_MONTHLY", amountMinor: "19900", currency: "BRL", status: "paid", periodEnd: "2027-01-01T12:00:00.000Z",
-        provider: "asaas", gatewayAccountId: uiId(20), paymentStatus: "received", providerCustomerRef: null, decisionId: null }],
+        provider: "asaas", gatewayAccountId: uiId(20), paymentStatus: "received", providerCustomerRef: "cus_test", decisionId: null }],
       sources: [{ id: uiId(5), name: "AtendeVendeIA · Licenças", origin: "https://atende.example.test" }], truncated: { plans: false, invoices: false, sources: false },
     },
     mappings: [{ id: uiId(4), plan_code: "BASIC_MONTHLY", local_plan_code: "BASIC", mapping_revision: 1, commercial_plan_revision: 1,

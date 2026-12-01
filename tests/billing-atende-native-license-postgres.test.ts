@@ -33,19 +33,20 @@ const delivering: AtendeLicenseTransportPort = { exchange: async (_kind, _source
 function service(transport = delivering, payment = paid, clock = () => now) {
   return new AtendeNativeLicenseService(repository, payment, transport, clock, env);
 }
-interface Fixture { invoiceId: string; subscriptionId: string; customerId: string; localTenantId: string; paymentId: string }
+interface Fixture { invoiceId: string; subscriptionId: string; customerId: string; localTenantId: string; paymentId: string; payer: string }
 async function fixture(status = "paid", paymentStatus = "received"): Promise<Fixture> {
-  const customerId = (await pool.query("INSERT INTO fmcc_billing_customer(tenant_id,external_customer_id) VALUES($1,$2) RETURNING id", [tenant, "customer-" + randomUUID()])).rows[0].id as string;
+  const payer = "cus_" + randomUUID();
+  const customerId = (await pool.query("INSERT INTO fmcc_billing_customer(tenant_id,external_customer_id) VALUES($1,$2) RETURNING id", [tenant, payer])).rows[0].id as string;
   const localTenantId = "local-" + randomUUID();
   await pool.query("INSERT INTO fmcc_billing_customer_binding(tenant_id,product_id,customer_id,external_tenant_id) VALUES($1,$2,$3,$4)", [tenant, productId, customerId, localTenantId]);
   const subscriptionId = (await pool.query("INSERT INTO fmcc_billing_subscription(tenant_id,product_id,customer_id,plan_code,status) VALUES($1,$2,$3,'PRO_R1','active') RETURNING id", [tenant, productId, customerId])).rows[0].id as string;
   const invoiceId = (await pool.query("INSERT INTO fmcc_billing_invoice(tenant_id,product_id,customer_id,subscription_id,gateway_account_id,amount_minor,status) VALUES($1,$2,$3,$4,$5,14990,$6) RETURNING id", [tenant, productId, customerId, subscriptionId, gatewayId, status])).rows[0].id as string;
   const paymentId = "pay_" + randomUUID();
   await pool.query("INSERT INTO fmcc_billing_provider_payment(tenant_id,invoice_id,gateway_account_id,external_payment_id,status) VALUES($1,$2,$3,$4,$5)", [tenant, invoiceId, gatewayId, paymentId, paymentStatus]);
-  return { invoiceId, subscriptionId, customerId, localTenantId, paymentId };
+  return { invoiceId, subscriptionId, customerId, localTenantId, paymentId, payer };
 }
 function terms(f: Fixture): AtendePrepareInput { return { operationId: randomUUID(), invoiceId: f.invoiceId, sourceId, mappingId,
-  periodStart: "2026-12-01T00:00:00.000Z", periodEnd: "2027-01-01T00:00:00.000Z", providerCustomerRef: "cus_synthetic",
+  periodStart: "2026-12-01T00:00:00.000Z", periodEnd: "2027-01-01T00:00:00.000Z", providerCustomerRef: f.payer,
   sourceRef: "contract:fm-approved-2026", expectedProjectionSha256: null, adoptionReference: null }; }
 async function queued(f: Fixture, svc = service()) {
   const d = await svc.prepare(context, proof, productId, terms(f));
@@ -114,11 +115,28 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
     expect(calls).toBe(0);
     const f = await fixture(), d = await svc.prepare(context, proof, productId, terms(f));
     const confirmed = new AsaasAtendePaymentReadOnlyClient(async () => "synthetic-never-real-key", (async () => new Response(JSON.stringify({
-      id: f.paymentId, customer: "cus_synthetic", externalReference: f.invoiceId, value: 149.90, billingType: "PIX", deleted: false, status: "CONFIRMED",
+      id: f.paymentId, customer: f.payer, externalReference: f.invoiceId, value: 149.90, billingType: "PIX", deleted: false, status: "CONFIRMED",
     }), { status: 200 })) as typeof fetch);
     expect((await service(delivering, confirmed).verifyAndQueue(context, proof, productId, d.id)).state).toBe("needs_attention");
     expect((await pool.query("SELECT count(*)::int n FROM fmcc_atende_native_license_outbox WHERE invoice_id=$1", [f.invoiceId])).rows[0].n).toBe(0);
     expect((await svc.verifyAndQueue(context, proof, productId, d.id)).state).toBe("pending");
+  });
+  it("rejects a caller-selected payer and invalidates a canonical payer change during readback", async () => {
+    const f = await fixture(), other = await fixture();
+    let calls = 0;
+    const payment: AtendePaymentReadbackPort = { read: async (_account, expected) => {
+      calls++; expect(expected.providerCustomerRef).toBe(f.payer);
+      await pool.query("UPDATE fmcc_billing_customer SET external_customer_id=$3 WHERE tenant_id=$1 AND id=$2", [tenant, f.customerId, "cus_" + randomUUID()]);
+      return "settled_verified";
+    } };
+    const svc = service(delivering, payment);
+    await expect(svc.prepare(context, proof, productId, { ...terms(f), providerCustomerRef: other.payer })).rejects.toThrow("canonical_payer_mismatch");
+    expect(calls).toBe(0);
+    const d = await svc.prepare(context, proof, productId, terms(f));
+    expect((await svc.verifyAndQueue(context, proof, productId, d.id)).state).toBe("needs_attention");
+    expect(calls).toBe(1);
+    expect((await pool.query("SELECT count(*)::int n FROM fmcc_atende_native_license_outbox WHERE invoice_id=$1", [f.invoiceId])).rows[0].n).toBe(0);
+    await expect(svc.verifyAndQueue(context, proof, productId, d.id)).rejects.toThrow("decision_scope_changed");
   });
   it("invalidates evidence when a canonical payment changes during provider I/O", async () => {
     const f = await fixture();
@@ -226,6 +244,31 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
       await pool.query("DROP TRIGGER synthetic_native_dispatch_audit_failure ON fmcc_billing_audit_event");
       await pool.query("DROP FUNCTION synthetic_native_dispatch_audit_failure()");
     }
+  });
+  it("retains uncertain delivery when local finalization fails after remote apply", async () => {
+    const f = await fixture(), q = await queued(f);
+    const isolated = new PostgresAtendeLicenseRepository(pool);
+    isolated.pending = async () => [{ id: q.commandId, productId }];
+    let sends = 0;
+    const transport: AtendeLicenseTransportPort = { exchange: async (_kind, _source, body, check) => {
+      await check(false); sends++; const answer = result(body); await check(true); return answer;
+    } };
+    const svc = new AtendeNativeLicenseService(isolated, paid, transport, () => now, env);
+    await pool.query(`CREATE FUNCTION synthetic_native_finalize_failure() RETURNS trigger LANGUAGE plpgsql AS $
+      BEGIN IF NEW.action='atende.license.application_receipt_recorded' THEN RAISE EXCEPTION 'synthetic_finalize_failure'; END IF; RETURN NEW; END; $`);
+    await pool.query("CREATE TRIGGER synthetic_native_finalize_failure BEFORE INSERT ON fmcc_billing_audit_event FOR EACH ROW EXECUTE FUNCTION synthetic_native_finalize_failure()");
+    try {
+      expect((await svc.runWorker()).results).toEqual([{ commandId: q.commandId, state: "unknown" }]);
+      expect(await outbox(q.commandId)).toMatchObject({ state: "unknown", apply_attempts: 1, claim_token: null, receipt: null });
+      expect(sends).toBe(1);
+      await expect(svc.dispatch(context, proof, productId, q.commandId)).rejects.toThrow("receipt_reconciliation_required");
+      expect(sends).toBe(1);
+    } finally {
+      await pool.query("DROP TRIGGER synthetic_native_finalize_failure ON fmcc_billing_audit_event");
+      await pool.query("DROP FUNCTION synthetic_native_finalize_failure()");
+    }
+    expect((await svc.reconcile(context, proof, productId, q.commandId)).state).toBe("delivered");
+    expect((await outbox(q.commandId)).apply_attempts).toBe(1);
   });
   it("CAS lease prevents duplicate workers and rejects a stale finalizer", async () => {
     const f = await fixture(), q = await queued(f);

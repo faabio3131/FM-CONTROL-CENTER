@@ -101,7 +101,8 @@ test("preserva operação e corpo após falha de preparação e recupera por rep
   await page.getByRole("combobox", { name: "Fonte de entrega de licença", exact: true }).selectOption(uiId(5));
   await page.getByLabel("Início do período pago (UTC)").fill("2026-12-01T12:00");
   await expect(page.getByLabel("Fim exclusivo do período pago (UTC)")).toHaveAttribute("readonly", "");
-  await page.getByLabel("Pagador Asaas aprovado para esta fatura").fill("cus_test");
+  await expect(page.getByLabel("Pagador Asaas aprovado para esta fatura")).toHaveAttribute("readonly", "");
+  await expect(page.getByLabel("Pagador Asaas aprovado para esta fatura")).toHaveValue("cus_test");
   await page.getByLabel("Referência da aprovação do período e pagador").fill("approval/test-period");
   await page.getByRole("button", { name: "Revisar preparação da licença", exact: true }).click();
   await page.getByLabel("Senha da conta corporativa FM").fill("test-only-password");

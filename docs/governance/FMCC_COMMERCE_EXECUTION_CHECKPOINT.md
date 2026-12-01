@@ -1,6 +1,10 @@
 # FMCC — CHECKPOINT COMERCIAL (2026-10-19)
 
-## Checkpoint atual — AtendeVendeIA C04 nativa, 30/11/2026
+## Checkpoint de engenharia — 01/12/2026: hardening C04
+
+PRs #236 (Command) e #47 (Atende): preservar os commits anteriores e validar o par atualizado. Atende `3c5c41706045a69175541f54c62b78c4999e89bf`: geração HMAC vinculada à autoridade. Command: identidade canônica do pagador, fence pós-DNS pré-socket, resultado incerto após falha de finalização e testes negativos. Nenhuma licença, cobrança, deploy ou migration operacional executada. Aguardam CI integral do novo par, revisão e integração; C05 e C06 seguem na ordem aprovada. PR #237 permanece separada; instalação do rollback no host é gate operacional, não substituto da construção.
+
+## Checkpoint anterior — AtendeVendeIA C04 nativa, 30/11/2026
 
 D1–D4 da ADR-018 foram aprovadas expressamente pelo Diretor (“sim aprovo”),
 sobre a revisão documental `f7328026` da PR Atende #47. A unidade implementa

@@ -66,29 +66,30 @@ async function stopServer(){
  if(child.connected)child.send({type:'shutdown'});else child.kill('SIGTERM');
  const timer=setTimeout(()=>child.kill('SIGKILL'),5000);await done;clearTimeout(timer);server=undefined;
 }
-interface Fixture{invoiceId:string;subscriptionId:string;customerId:string;localTenantId:string;paymentId:string;start:string;end:string;legacy?:Record<string,unknown>}
+interface Fixture{invoiceId:string;subscriptionId:string;customerId:string;localTenantId:string;paymentId:string;payer:string;start:string;end:string;legacy?:Record<string,unknown>}
 async function newInvoice(base:Omit<Fixture,'invoiceId'|'paymentId'>):Promise<Fixture>{
  const invoiceId=(await pool.query(`INSERT INTO fmcc_billing_invoice(tenant_id,product_id,customer_id,subscription_id,gateway_account_id,amount_minor,status)
   VALUES($1,$2,$3,$4,$5,14990,'paid') RETURNING id`,[tenant,productId,base.customerId,base.subscriptionId,gatewayId])).rows[0].id as string;
  const paymentId='pay_'+randomUUID();await pool.query(`INSERT INTO fmcc_billing_provider_payment(tenant_id,invoice_id,gateway_account_id,external_payment_id,status)
   VALUES($1,$2,$3,$4,'received')`,[tenant,invoiceId,gatewayId,paymentId]);
- payments.set(paymentId,{invoiceId,customer:'cus_synthetic_c04',amount:14990});return {...base,invoiceId,paymentId};
+ payments.set(paymentId,{invoiceId,customer:base.payer,amount:14990});return {...base,invoiceId,paymentId};
 }
 async function fixture(legacy=false):Promise<Fixture>{
- const customerId=(await pool.query('INSERT INTO fmcc_billing_customer(tenant_id,external_customer_id) VALUES($1,$2) RETURNING id',[tenant,'customer_'+randomUUID()])).rows[0].id as string;
+ const payer='cus_'+randomUUID();
+ const customerId=(await pool.query('INSERT INTO fmcc_billing_customer(tenant_id,external_customer_id) VALUES($1,$2) RETURNING id',[tenant,payer])).rows[0].id as string;
  const localTenantId='c04_local_'+randomUUID();await pool.query('INSERT INTO fmcc_billing_customer_binding(tenant_id,product_id,customer_id,external_tenant_id) VALUES($1,$2,$3,$4)',[tenant,productId,customerId,localTenantId]);
  const subscriptionId=(await pool.query("INSERT INTO fmcc_billing_subscription(tenant_id,product_id,customer_id,plan_code,status) VALUES($1,$2,$3,'PRO.C04_R1','active') RETURNING id",[tenant,productId,customerId])).rows[0].id as string;
  const start=new Date(Date.now()-86400000).toISOString(),end=new Date(Date.now()+29*86400000).toISOString();
  const subscription=legacy?{id:'legacy_'+randomUUID(),tenantId:localTenantId,planCode:'PRO',status:'ACTIVE',periodStart:start,
   periodEnd:new Date(Date.now()+10*86400000).toISOString(),createdAt:start,updatedAt:start}:undefined;
  await control('seed',{tenantId:localTenantId,...(subscription?{subscription}:{})});
- return newInvoice({customerId,localTenantId,subscriptionId,start,end,legacy:subscription});
+ return newInvoice({customerId,localTenantId,subscriptionId,start,end,payer,legacy:subscription});
 }
 async function outbox(id:string){return (await pool.query('SELECT * FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND id=$2',[tenant,id])).rows[0];}
 async function source():Promise<NativeLicenseSource>{return (await pool.query('SELECT * FROM fmcc_source_definition WHERE tenant_id=$1 AND id=$2',[tenant,sourceId])).rows[0];}
 async function queued(f:Fixture,authorize=true,adopt=true){
  const input:AtendePrepareInput={operationId:randomUUID(),invoiceId:f.invoiceId,sourceId,mappingId,periodStart:f.start,periodEnd:f.end,
-  providerCustomerRef:'cus_synthetic_c04',sourceRef:'contract:synthetic-C04',expectedProjectionSha256:f.legacy?commandLicenseSha256(commandLicenseCanonicalJson(f.legacy)):null,
+  providerCustomerRef:f.payer,sourceRef:'contract:synthetic-C04',expectedProjectionSha256:f.legacy?commandLicenseSha256(commandLicenseCanonicalJson(f.legacy)):null,
   adoptionReference:f.legacy?{adoption_id:'adopt_'+randomUUID(),version:1}:null};
  const decision=await service().prepare(context,proof(),productId,input);
  const outcome=await service().verifyAndQueue(context,proof(),productId,decision.id);expect(outcome.state).toBe('pending');expect(outcome.commandId).not.toBeNull();
