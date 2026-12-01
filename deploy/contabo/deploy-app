@@ -210,7 +210,7 @@ deploy_main() {
     }
     # Arm only for this recovery override, so checkout/tag failures cannot leave
     # a changed persistent flag or continue to start the previous app.
-    trap restore_recovery_migration_flag EXIT
+    trap 'restore_recovery_migration_flag' EXIT
     set_env RUN_MIGRATIONS_ON_STARTUP false
   fi
   git -C "$SRC" checkout --quiet --detach "$OLD"
