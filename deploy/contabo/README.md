@@ -7,7 +7,7 @@ workflow manual do GitHub que entra por uma chave exclusiva, e essa chave só co
 ## Como funciona
 
 1. O PR é revisado e entra na `main` (merge só por ordem do dono).
-2. O dono abre **Actions → Deploy Command to Contabo → Run workflow** e informa o SHA completo (40 caracteres).
+2. O dono abre **Actions → Deploy Command to Contabo → Run workflow**, informa o SHA completo (40 caracteres) e digita `DEPLOY_COMMAND` no campo de confirmação. O merge na main não aciona publicação.
 3. O ambiente `production-contabo` pede a aprovação do dono antes de o job rodar (enquanto o repositório for público).
 4. O job entra por SSH como o usuário `deploy`. O `sshd` executa **apenas** `/opt/fm/bin/deploy-gate` (opção `restrict,command=`), que valida o pedido e chama `deploy-app` como `fmadmin` (regra de `sudo` exata).
 5. `deploy-app`:
@@ -88,8 +88,7 @@ propriedade de `root`. Merge ou checkout do repositório sozinho não atualiza e
 arquivo. Uma futura publicação que inclua migrations depende da instalação
 autorizada do artefato revisado e da conferência de sua versão no host.
 
-Os gatilhos do workflow, o ambiente de aprovação, a chave restrita, o gate SSH e
-as configurações remotas permanecem os existentes. Não há promessa de ausência
+Em 01/12/2026, a inspeção do ambiente production-contabo confirmou ausência de revisor obrigatório. O workflow volta ao disparo exclusivamente manual, conforme o procedimento acima, com confirmação explícita e SHA obrigatório. O ambiente, a chave restrita, o gate SSH e as configurações remotas permanecem preservados. O disparo manual não equivale a um segundo revisor independente. Não há promessa de ausência
 de perda de escritas feitas depois do dump: o restore continua sendo a reposição
 do backup anterior. Janela de manutenção, interrupção de escritores, backup e
 restauração reais exigem avaliação e autorização operacional próprias.
