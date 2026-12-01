@@ -254,7 +254,7 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
       await check(false); sends++; const answer = result(body); await check(true); return answer;
     } };
     const svc = new AtendeNativeLicenseService(isolated, paid, transport, () => now, env);
-    await pool.query(`CREATE FUNCTION synthetic_native_finalize_failure() RETURNS trigger LANGUAGE plpgsql AS $
+    await pool.query(`CREATE FUNCTION synthetic_native_finalize_failure() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN IF NEW.action='atende.license.application_receipt_recorded' THEN RAISE EXCEPTION 'synthetic_finalize_failure'; END IF; RETURN NEW; END; $$`);
     await pool.query("CREATE TRIGGER synthetic_native_finalize_failure BEFORE INSERT ON fmcc_billing_audit_event FOR EACH ROW EXECUTE FUNCTION synthetic_native_finalize_failure()");
     try {
