@@ -44,11 +44,13 @@ test('C04 loads explicitly, submits the selected approved window and clears the 
   const state = await screen(page);
   expect(state.reads()).toBe(0); expect(state.posts).toEqual([]);
   await page.getByRole('button', { name: 'Atualizar consulta de licenças' }).click();
-  await expect(page.getByLabel('Operação', { exact: true })).toBeVisible();
-  await page.getByLabel('Operação', { exact: true }).selectOption('register_contract');
-  await page.getByLabel('Fatura do período contratado', { exact: true }).selectOption(consoleIds.invoice);
-  await page.getByLabel('Vínculo de entrega da assinatura', { exact: true }).selectOption(consoleIds.binding);
-  await page.getByLabel('Versão imutável da oferta', { exact: true }).selectOption(consoleIds.mapping);
+  // These labels wrap their selects, so Playwright label text includes options.
+  // Existing unique IDs identify each select without broad text matching.
+  await expect(page.locator('select#atende-c04-operation')).toBeVisible();
+  await page.locator('select#atende-c04-operation').selectOption('register_contract');
+  await page.locator('select#atende-c04-invoice').selectOption(consoleIds.invoice);
+  await page.locator('select#atende-c04-contract-binding').selectOption(consoleIds.binding);
+  await page.locator('select#atende-c04-contract-mapping').selectOption(consoleIds.mapping);
   await expect(page.getByLabel('Fim registrado na fatura (UTC)')).toHaveValue('2027-01-01 12:00:00 UTC');
   await expect(page.getByLabel('Fim registrado na fatura (UTC)')).toHaveAttribute('readonly', '');
   await page.getByLabel('Início contratado (UTC)', { exact: true }).fill('2026-12-01T06:30');
@@ -68,8 +70,8 @@ test('C04 loads explicitly, submits the selected approved window and clears the 
 for (const postStatus of [403, 503]) test(`C04 creates a fresh observation ID and clears step-up after HTTP ${postStatus} without claiming success`, async ({ page }) => {
   const state = await screen(page, { postStatus });
   await page.getByRole('button', { name: 'Atualizar consulta de licenças' }).click();
-  await page.getByLabel('Operação', { exact: true }).selectOption('observe_payment');
-  await page.getByLabel('Período contratado registrado', { exact: true }).selectOption(consoleIds.contract);
+  await page.locator('select#atende-c04-operation').selectOption('observe_payment');
+  await page.locator('select#atende-c04-contract').selectOption(consoleIds.contract);
   const password = page.getByLabel('Senha administrativa para esta operação', { exact: true });
   await password.fill('synthetic-ui-password');
   await page.getByRole('button', { name: 'Executar operação selecionada' }).click();
