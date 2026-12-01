@@ -198,19 +198,24 @@ deploy_main() {
     # Recovery starts the previous image without running migrations again, even
     # if the original persistent flag was true. Restore that setting afterwards.
     restore_recovery_migration_flag() {
-      local deploy_exit=$?
-      trap - EXIT
       if set_env RUN_MIGRATIONS_ON_STARTUP "${PREV_MIGFLAG:-false}"; then
-        log "ALERTA: recuperacao interrompida; flag de migracao restaurada; intervencao manual necessaria" || true
-      else
-        log "ALERTA: nao foi possivel restaurar a flag de migracao; intervencao manual necessaria" || true
-        [[ "$deploy_exit" -ne 0 ]] || deploy_exit=1
+        return 0
       fi
-      exit "$deploy_exit"
+      log "ALERTA: nao foi possivel restaurar a flag de migracao; intervencao manual necessaria" || true
+      return 1
     }
     # Arm only for this recovery override, so checkout/tag failures cannot leave
     # a changed persistent flag or continue to start the previous app.
-    trap 'restore_recovery_migration_flag' EXIT
+    trap '
+      rollback_exit_status=$?
+      trap - EXIT
+      if restore_recovery_migration_flag; then
+        log "ALERTA: recuperacao interrompida; flag de migracao restaurada; intervencao manual necessaria" || true
+      else
+        [[ "$rollback_exit_status" -ne 0 ]] || rollback_exit_status=1
+      fi
+      exit "$rollback_exit_status"
+    ' EXIT
     set_env RUN_MIGRATIONS_ON_STARTUP false
   fi
   git -C "$SRC" checkout --quiet --detach "$OLD"
@@ -221,7 +226,7 @@ deploy_main() {
     ROLLBACK_OK=1
   fi
   if [[ "$MIGRATING" == "1" ]]; then
-    set_env RUN_MIGRATIONS_ON_STARTUP "${PREV_MIGFLAG:-false}"
+    restore_recovery_migration_flag
     trap - EXIT
   fi
   if [[ "$ROLLBACK_OK" == "1" ]]; then
