@@ -1,6 +1,32 @@
 # FMCC — CHECKPOINT COMERCIAL (2026-10-19)
 
-## Checkpoint atual — AtendeVendeIA C08/C07, 30/11/2026
+## Checkpoint atual — entrada comercial C04 AtendeVendeIA, 30/11/2026
+
+C08/C07 integrado na main Command `3f784a698bdf15132fc6378af386fb6729ed70bf`
+pela PR #206, com cinco CIs pós-merge SUCCESS e publicação concluída conforme
+evidência da PR. Contraparte Atende #46 na main
+`1601c2c042f597e3aa49ed3b6046213dcf1a4404`. O registro C08 abaixo é histórico.
+
+A continuidade implementa o preflight C01–C03 necessário à admissão C04:
+cadeia comercial canônica, API somente leitura e painel FM, sem inferir
+liquidação de `paid/received`, titularidade do SaaS de um binding cadastrado
+ou direito imutável de `planCode`. Cinco comprovações nativas continuam
+ausentes. `deliveryEligible`, `licenseGranted` e
+`financialSettlementVerified` permanecem falsos por contrato.
+
+Escopo, ameaças, critérios de aceite e retorno:
+[FMCC_ATENDEVENDEIA_C04_COMMERCIAL_PREFLIGHT_2026-11-30.md](FMCC_ATENDEVENDEIA_C04_COMMERCIAL_PREFLIGHT_2026-11-30.md).
+Estado desta revisão: código candidato; execução dos gates, revisão e SHA
+publicado devem ser comprovados na PR consolidada. Não representa C04 entregue.
+Sem nova migration, mudança financeira, credencial real ou ativação C08.
+
+A PR #47 do Atende conserva a especificação C04 candidata. Engenharia dentro
+do cronograma já está autorizada; escolhas materiais sobre trial/gratuidade,
+extensão versus lifecycle C06 e adoção/reativação de legados não são declaradas
+aprovadas por essa autorização. Construção independente segura continua.
+C05/C06 e certificação integral pelo Claude Code permanecem posteriores.
+
+## Checkpoint histórico — AtendeVendeIA C08/C07, 30/11/2026
 
 Continuidade autorizada pelo Diretor após o fechamento da PR #44 do novo
 AtendeVendeIA (`ai-sales-saas-vendedor-ia`). Esta unidade reconcilia a PR #206

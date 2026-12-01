@@ -26,11 +26,16 @@ import { PostgresProductBillingAuthorityRepository } from "@/infrastructure/bill
 import { PostgresIronPlanMappingRepository } from "@/infrastructure/billing/postgres-iron-plan-mapping-repository";
 import type { IronVersionedPlanMapping } from "@/domain/billing/iron-versioned-plan-mapping";
 import { IronCommercialConnector, IRON_COMMERCIAL_SOURCE_TYPE, IRON_COMMERCIAL_SECRET_REF, environmentIronControlTenantId, type IronPublishedPlanVersion } from "@/infrastructure/integration/iron-commercial-connector";
+import { AtendeLicensePreflightService } from "@/application/billing/atende-license-preflight-service";
+import { PostgresAtendeLicensePreflightRepository } from "@/infrastructure/billing/postgres-atende-license-preflight-repository";
+import { AtendeLicensePreflightPanel } from "./atende-license-preflight-panel";
 
 export default async function ProductBillingPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ productId: string }>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
   let context;
   try {
@@ -173,6 +178,41 @@ export default async function ProductBillingPage({
     }
   }
 
+  // This diagnostic is limited to the FM organization and never invokes a
+  // connector. The service repeats authorization and canonical scope checks.
+  const showAtendePreflight = product.slug === "atendevendeia" &&
+    context.tenantId === process.env.FM_COMMAND_PLATFORM_ORGANIZATION_ID &&
+    (context.role === "owner" || context.role === "admin");
+  let atendeCandidates: Awaited<ReturnType<AtendeLicensePreflightService["listCandidates"]>> | null = null;
+  let atendeReport: Awaited<ReturnType<AtendeLicensePreflightService["inspect"]>> | null = null;
+  let atendeError: string | null = null;
+  let atendeSelected: string | undefined;
+  if (showAtendePreflight) {
+    const preflight = new AtendeLicensePreflightService(new PostgresAtendeLicensePreflightRepository());
+    try {
+      atendeCandidates = await preflight.listCandidates(context, product.id);
+      const selection = (await searchParams)?.c04Selection;
+      if (selection !== undefined) {
+        const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+        const match = typeof selection === "string" ? new RegExp(`^(${uuid})\\.(${uuid})$`, "i").exec(selection) : null;
+        if (!match) {
+          atendeError = "Selecione uma fatura válida deste produto para verificar os vínculos.";
+        } else {
+          // A form option is only a selector. inspect() revalidates all IDs
+          // from an independently authorized, consistent database snapshot.
+          atendeReport = await preflight.inspect(context, {
+            productId: product.id, subscriptionId: match[1], invoiceId: match[2],
+          });
+          if (atendeCandidates.items.some(item => `${item.subscriptionId}.${item.invoiceId}` === match[0]))
+            atendeSelected = match[0];
+        }
+      }
+    } catch {
+      atendeReport = null;
+      atendeError = "Não foi possível comprovar este vínculo comercial. Confira a seleção e tente novamente.";
+    }
+  }
+
   return (
     <main className="dashboard-shell">
       <header className="dashboard-header">
@@ -240,6 +280,11 @@ export default async function ProductBillingPage({
           </div>
         </section>
       ) : null}
+
+      {showAtendePreflight ? <AtendeLicensePreflightPanel
+        productId={product.id} candidates={atendeCandidates} report={atendeReport}
+        error={atendeError} selected={atendeSelected}
+      /> : null}
 
       {isIron ? (
         ironPlansAvailable ? (

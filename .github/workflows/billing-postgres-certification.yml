@@ -15,6 +15,7 @@ on:
       - "src/application/billing/**"
       - "src/domain/billing/**"
       - "tests/billing-*.test.ts"
+      - "tests/atende-license-preflight*.test.ts"
       - "tests/cakto-*.test.ts"
       - "tests/iron-ai-credit-*.test.ts"
       - "src/app/api/webhooks/iron/cakto/**"
@@ -67,6 +68,11 @@ jobs:
         run: npm ci
       - name: Execute Drizzle migrations in disposable PostgreSQL
         run: npm run db:migrate
+      - name: AtendeVendeIA C04 canonical commercial preflight in disposable PostgreSQL
+        env:
+          FMCC_ATENDE_PREFLIGHT_PG_TEST: "YES"
+          BETTER_AUTH_SECRET: "ci-only-atende-preflight-isolated-secret-20261130"
+        run: npx vitest run tests/atende-license-preflight-postgres.test.ts
       - name: F11 IRON canonical trial source materialization in disposable PostgreSQL
         env:
           FMCC_IRON_TRIAL_PG_TEST: "YES"
