@@ -4,3 +4,6 @@ Base Command a1e2579d2824b094fe2704901373ebc6f21eb08e. Contraparte PR #48: cd234
 
 ## Continuidade
 Primeira qualificação HTTPS real + Firestore + PostgreSQL do Command (22fc80f) com Atende cd234ac passou no run 46740224774; C04 cross-runtime 46740225083 e F21 46740224784 também passaram nesse HEAD. Atende recebeu correção de segurança websocket-driver 0.8.1 (a950d8c) após publicação dos GHSA em 01/12/2026, e reconciliação limitada de reservas abandonadas (7d99964). Repin explícito do cross-runtime C08/C05 para 7d999640a85d5f1b102798740dcfd20938cb2e6a. Evidência anterior não certifica o novo HEAD. C05 requer CI final dos dois lados, revisão, merge autorizado e pós-merge. Produção segue desativada. Preços reais liquidados, configuração privada, scheduler e bindings produtivos não foram homologados.
+
+## Candidata após typecheck
+Atende 744e2a8bb5392bfa5a7676c2c13ce58c6c9a62a9 corrige tipagem do enum e parâmetro de compatibilidade após CI 46740790994 (audit passou; typecheck falhou). Registro de fonte nova possui opt-in explícito C05, sem ativar fonte já existente. Fonte existente exige alteração governada da configuração e binding privado, somente em homologação autorizada. CI final de ambos permanece gate.
