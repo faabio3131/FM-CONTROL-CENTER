@@ -3,7 +3,10 @@ import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { projectOperationalUsage, quotaView } from "@/application/integration/universal-usage-projection";
-import { universalSaasProfileForProduct, sourceMatchesAdapter } from "@/application/integration/saas-adapter-profiles";
+import { universalSaasProfileForProduct, sourceMatchesAdapter, profileForSourceType } from "@/application/integration/saas-adapter-profiles";
+import { projectOperationalUsageCoverage } from "@/application/integration/operational-usage-coverage";
+import { ATENDEVENDEIA_USAGE_SOURCE_TYPE } from "@/domain/integration/atendevendeia-read-contract";
+import { parseAtendeVendeiaUsage } from "@/infrastructure/integration/atendevendeia-read-parsers";
 import { SourceRegistryService } from "@/application/integration/source-registry-service";
 import { ProductNotFoundError, ProductRegistryService } from "@/application/products/product-registry-service";
 import { resolveTenantContext } from "@/application/security/resolve-tenant-context";
@@ -50,7 +53,7 @@ export default async function OperationalUsagePage({
     throw error;
   }
   // Defensive scope check even if the product repository is compromised.
-  if (product.tenantId !== context.tenantId) notFound();
+  if (product.tenantId !== context.tenantId || product.status !== "active") notFound();
   const profile = universalSaasProfileForProduct(product.slug);
   const allSources = await new SourceRegistryService(new PostgresSourceRepository(), products).list(context);
   const bound = profile ? allSources.filter(source =>
@@ -74,13 +77,31 @@ export default async function OperationalUsagePage({
     ...item,
     data: projectOperationalUsage(item.payload),
   })).filter(item => item.data !== null);
+  const nativeProfile = product.slug === "atendevendeia" ? profileForSourceType(ATENDEVENDEIA_USAGE_SOURCE_TYPE) : undefined;
+  const nativeSources = nativeProfile ? allSources.filter(source => source.tenantId === context.tenantId &&
+    source.productId === product.id && sourceMatchesAdapter(source, nativeProfile)) : [];
+  const nativeObservations = nativeSources.length ? await db.select({
+    id: canonicalFacts.id, payload: canonicalFacts.payload, sourceTimestamp: canonicalFacts.sourceTimestamp,
+    ingestedAt: canonicalFacts.ingestedAt,
+  }).from(canonicalFacts).where(and(
+    eq(canonicalFacts.tenantId, context.tenantId), eq(canonicalFacts.productId, product.id),
+    eq(canonicalFacts.mappingVersion, ATENDEVENDEIA_USAGE_SOURCE_TYPE),
+    eq(canonicalFacts.factType, "atendevendeia.operational_usage.snapshot"),
+    inArray(canonicalFacts.sourceId, nativeSources.map(source => source.id)),
+  )).orderBy(desc(canonicalFacts.ingestedAt), desc(canonicalFacts.id)).limit(21) : [];
+  const nativeRows = nativeObservations.slice(0, 20).flatMap(item => {
+    try {
+      const snapshot = parseAtendeVendeiaUsage(item.payload, item.sourceTimestamp.toISOString(), Number(item.payload.window_days));
+      return [{ ...item, coverage: projectOperationalUsageCoverage(ATENDEVENDEIA_USAGE_SOURCE_TYPE, snapshot) }];
+    } catch { return []; }
+  });
 
   return <main className="dashboard-shell">
     <header className="dashboard-header">
       <div>
         <span className="eyebrow">FM Command · Consumo operacional por SaaS</span>
         <h1>{product.name}</h1>
-        <p>Leitura direta dos fatos de uso recebidos pelo contrato universal v1.
+        <p>Leitura dos fatos de uso recebidos pelo contrato de cada fonte.
           Esta tela não calcula faturas, não autoriza emissão e não altera contratos.</p>
       </div>
       <div>
@@ -89,15 +110,34 @@ export default async function OperationalUsagePage({
       </div>
     </header>
     <section className="foundation-grid" aria-label="Estado da integração">
-      <article><strong>Contrato</strong><span>FMCC SaaS Usage v1 · somente leitura</span></article>
-      <article><strong>Fonte vinculada</strong><span>{bound.length
-        ? `${bound.length} fonte(s) registrada(s)` : "Não configurada"}</span></article>
-      <article><strong>Fatos disponíveis</strong><span>{observations.length
+      <article><strong>Contrato</strong><span>{nativeProfile ? "AtendeVendeIA nativo assinado; universal independente" : "FMCC SaaS Usage v1"} · somente leitura</span></article>
+      <article><strong>Fonte vinculada</strong><span>{bound.length + nativeSources.length
+        ? `${bound.length + nativeSources.length} fonte(s) registrada(s)` : "Não configurada"}</span></article>
+      <article><strong>Fatos disponíveis</strong><span>{observations.length + nativeObservations.length
         ? "Observações locais, não certificação financeira"
         : "Sem evidência registrada"}</span></article>
       <article><strong>Autoridade</strong><span>Consumo reportado pelo SaaS, não pelo gateway</span></article>
     </section>
-    {!bound.length ? <section className="panel" role="status">
+    {nativeProfile ? <section className="executive-section" aria-label="Consumo nativo AtendeVendeIA">
+      <div className="section-heading">
+        <div><span className="eyebrow">AtendeVendeIA · eventos registrados</span><h2>Retratos de consumo operacional</h2></div>
+        <p>Até 20 observações recentes. Janelas podem se sobrepor e não são somadas.</p>
+      </div>
+      {!nativeSources.length ? <div className="panel" role="status"><p>A fonte nativa AtendeVendeIA ainda não está cadastrada.</p>
+        <p>Conecte o perfil AtendeVendeIA — Consumo Operacional em Fontes e Integrações. O contrato universal usa outra autenticação e não é inferido desta conexão.</p></div>
+        : !nativeRows.length ? <div className="panel" role="status"><p>Nenhuma observação nativa válida disponível. Verifique a conexão e a sincronização; ausência de evidência não significa consumo zero.</p></div>
+        : <div className="product-grid">{nativeRows.map(row => <article className="product-card" key={row.id}>
+          <strong>Eventos registrados · {row.coverage.windowDays} dias</strong>
+          <small>Observado: {when(row.sourceTimestamp)} · Ingerido: {when(row.ingestedAt)}</small>
+          <small>Contrato: {row.coverage.contract}</small>
+          <ul className="fmcc-source-coverage-list">{row.coverage.summary.map(item => <li key={item.code}>
+            <span>{item.label}</span><strong>{item.count.toLocaleString("pt-BR")}</strong>
+          </li>)}</ul>
+          {row.coverage.notes?.map(note => <small key={note}>{note}</small>)}
+        </article>)}</div>}
+      {nativeObservations.length > 20 ? <p role="status">Há observações anteriores fora deste recorte.</p> : null}
+    </section> : null}
+    {!bound.length && nativeProfile ? null : !bound.length ? <section className="panel" role="status">
       <h2>Consumo ainda não conectado</h2>
       <p>Cadastre a fonte universal deste produto em Fontes e Integrações, configure
         o token exclusivo na infraestrutura FM e valide o endpoint autenticado do SaaS.

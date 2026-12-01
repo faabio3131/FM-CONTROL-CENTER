@@ -6,10 +6,22 @@ on:
   pull_request:
     paths:
       - "src/infrastructure/db/**"
+      - "src/infrastructure/metrics/**"
+      - "src/domain/metrics/**"
+      - "src/application/integration/connector-runtime.ts"
+      - "src/application/integration/connector-composition.ts"
+      - "tests/iron-trial-metric-materialization-*.test.ts"
       - "src/infrastructure/billing/**"
       - "src/application/billing/**"
       - "src/domain/billing/**"
       - "tests/billing-*.test.ts"
+      - "tests/cakto-*.test.ts"
+      - "tests/iron-ai-credit-*.test.ts"
+      - "src/app/api/webhooks/iron/cakto/**"
+      - "src/app/api/internal/iron/ai-credits/**"
+      - "src/app/api/internal/automation/iron/ai-credits/**"
+      - "tests/iron-commerce-provisioning.test.ts"
+      - "tests/iron-entitlement-outbox-worker.test.ts"
       - "tests/iron-asaas-atomic-reconciliation*.test.ts"
       - "tests/iron-commercial-plan-activation-postgres.test.ts"
       - "src/app/api/billing/products/**"
@@ -55,6 +67,11 @@ jobs:
         run: npm ci
       - name: Execute Drizzle migrations in disposable PostgreSQL
         run: npm run db:migrate
+      - name: F11 IRON canonical trial source materialization in disposable PostgreSQL
+        env:
+          FMCC_IRON_TRIAL_PG_TEST: "YES"
+          BETTER_AUTH_SECRET: "ci-only-iron-trial-metric-ephemeral-secret-20261118"
+        run: npx vitest run tests/iron-trial-metric-materialization-postgres.test.ts
       - name: Certify migrated PostgreSQL 18 schema and rollback
         run: node scripts/billing-postgres-certification.mjs
       - name: Certify real Pix pilot persistent PostgreSQL claims
@@ -88,5 +105,21 @@ jobs:
         env:
           FMCC_IRON_ACTIVATION_PG_TEST: "YES"
           BETTER_AUTH_SECRET: "ci-only-iron-activation-secret-000000000000000000000000"
+      - name: Certify Cakto IRON real PostgreSQL recurring payments and entitlement outbox
+        env:
+          FMCC_CAKTO_DB_CERTIFICATION: "1"
+          BETTER_AUTH_SECRET: "ci-ephemeral-iron-cakto-auth-secret-20261109"
+        run: npx vitest run tests/cakto-iron-product-billing.integration.test.ts tests/iron-upgrade-at-renewal.integration.test.ts
+      - name: Certify Cakto provider, commerce and S2S worker
+        env:
+          BETTER_AUTH_SECRET: "ci-ephemeral-iron-cakto-auth-secret-20261109"
+        run: npx vitest run tests/cakto-payment-provider.test.ts tests/cakto-financial-readback.test.ts tests/iron-commerce-provisioning.test.ts tests/iron-entitlement-outbox-worker.test.ts tests/iron-upgrade-at-renewal.unit.test.ts
+      - name: IRON signed one-time packs, refund, replay and S2S delivery
+        run: npx vitest run tests/iron-ai-credit-billing.integration.test.ts tests/iron-ai-credit-checkout.unit.test.ts tests/iron-ai-credit-outbox.unit.test.ts
+      - name: IRON credit concurrent purchase and signed settlement on PostgreSQL 18
+        env:
+          FMCC_IRON_CREDITS_DB_CERTIFICATION: "YES"
+          BETTER_AUTH_SECRET: "ci-ephemeral-iron-credit-pg-secret-20261110"
+        run: npx vitest run tests/iron-ai-credit-live-postgres.test.ts
       - name: TypeScript
         run: npm run typecheck

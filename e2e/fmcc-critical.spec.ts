@@ -278,6 +278,7 @@ test("fontes: cadastro governado do Kordena permanece fail-closed sem runtime ex
   await expect(page.getByRole("heading", { name: "Fontes e Integrações" })).toBeVisible();
 
   await page.locator('select[name="productId"]').selectOption({ index: 1 });
+  await page.getByLabel("Integração", { exact: true }).selectOption("kordena-commercial-v1");
   await page.getByLabel("URL HTTPS do Kordena").fill("https://kordena.example.test");
   await page.getByLabel("Atualidade esperada (segundos)").fill("300");
   await page.getByRole("button", { name: "Cadastrar fonte" }).click();
@@ -296,4 +297,40 @@ test("fontes: cadastro governado do Kordena permanece fail-closed sem runtime ex
       { exact: true },
     ),
   ).toBeVisible();
+});
+
+test("AtendeVendeIA: perfis nativos separados e falha fechada sem autoridade externa", async ({ page }) => {
+  await signUpAndCreateOrganization(page, "atende-native");
+  const productHref = await createProduct(page, "AtendeVendeIA", "atendevendeia");
+  await page.goto("/dashboard/sources");
+  await page.locator('select[name="productId"]').selectOption({ label: "AtendeVendeIA (atendevendeia)" });
+  const adapter = page.getByLabel("Integração", { exact: true });
+  await expect(adapter.locator("option")).toHaveCount(4);
+  await expect(page.getByLabel("URL HTTPS do produto")).toBeDisabled();
+  await adapter.selectOption("atendevendeia-commercial-v1");
+  await page.getByLabel("Origem HTTPS do AtendeVendeIA").fill("https://atende.example.test");
+  await page.getByRole("button", { name: "Cadastrar fonte" }).click();
+  const commercial = page.locator("article.product-card").filter({ hasText: "AtendeVendeIA Local Subscription Snapshot" });
+  await expect(commercial).toBeVisible();
+  await page.locator('select[name="productId"]').selectOption({ label: "AtendeVendeIA (atendevendeia)" });
+  await expect(adapter.locator('option[value="atendevendeia-commercial-v1"]')).toBeDisabled();
+  await adapter.selectOption("atendevendeia-operational-usage-v1");
+  await page.getByLabel("Origem HTTPS do AtendeVendeIA").fill("https://atende.example.test");
+  await page.getByRole("button", { name: "Cadastrar fonte" }).click();
+  const usage = page.locator("article.product-card").filter({ hasText: "AtendeVendeIA Recorded AI Usage" });
+  await expect(usage).toBeVisible();
+  for (const card of [commercial, usage]) {
+    await card.getByRole("button", { name: "Testar conexão" }).click();
+    await expect(card.getByRole("status")).toContainText("Saúde: Indisponível");
+    await card.getByRole("button", { name: "Sincronizar agora" }).click();
+    await expect(card.getByText("A sincronização falhou ou a configuração externa ainda não está pronta.", { exact: true })).toBeVisible();
+  }
+  await commercial.getByRole("button", { name: "Ver cobertura comercial" }).click();
+  await expect(commercial.getByRole("alert")).toContainText("Não foi possível consultar a cobertura comercial");
+  await usage.getByRole("button", { name: "Ver consumo operacional" }).click();
+  await expect(usage.getByRole("alert")).toContainText("Consumo operacional indisponível");
+  await page.goto(productHref! + "/operational-usage");
+  await expect(page.getByRole("heading", { name: "Retratos de consumo operacional" })).toBeVisible();
+  await expect(page.getByText("Nenhuma observação nativa válida disponível.", { exact: false })).toBeVisible();
+  await expect(page.getByText("AtendeVendeIA nativo assinado; universal independente", { exact: false })).toBeVisible();
 });

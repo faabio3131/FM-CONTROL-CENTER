@@ -148,6 +148,48 @@
       "when": 1792561733336,
       "tag": "0020_vende_reactivation_target",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1794229500000,
+      "tag": "0021_iron_cakto_paid_period",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1794330000000,
+      "tag": "0022_iron_cakto_ai_credit_orders",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1795100000000,
+      "tag": "0023_iron_cakto_readback_inbox",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1795651200000,
+      "tag": "0024_iron_plan_change_request",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1795737600000,
+      "tag": "0025_iron_change_reconciliation",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1795824000000,
+      "tag": "0026_iron_upgrade_at_renewal",
+      "breakpoints": true
     }
   ]
 }

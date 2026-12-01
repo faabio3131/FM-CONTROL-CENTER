@@ -1,6 +1,7 @@
 import {
   RetryableConnectorError,
   type CanonicalFactRepository,
+  type SourceDefinition,
   type Connector,
   type SourceRepository,
   type SourceStatusWriter,
@@ -12,6 +13,7 @@ import {
   requirePermission,
 } from "@/domain/security/tenant-context";
 import { logEvent } from "@/infrastructure/observability/logger";
+import { isAtendeVendeiaBoundSourceType } from "@/domain/integration/atendevendeia-source-binding";
 
 export { RetryableConnectorError } from "@/domain/integration/contracts";
 
@@ -75,6 +77,7 @@ export class ConnectorRuntime {
     private readonly timeoutMs = 8_000,
     private readonly maxAttempts = 3,
     private readonly retryDelayMs = 100,
+    private readonly afterCanonicalSync?: (context: TenantContext, source: SourceDefinition) => Promise<void>,
   ) {
     for (const connector of connectors) {
       this.connectors.set(connector.sourceType, connector);
@@ -151,6 +154,12 @@ export class ConnectorRuntime {
       throw new ConnectorUnsupportedModeError();
     }
 
+    const boundSource = isAtendeVendeiaBoundSourceType(source.sourceType)
+      ? structuredClone(source) : undefined;
+    if (boundSource && (source.id !== input.sourceId || !this.facts.ingestBoundBatch)) {
+      throw new Error("integration.atendevendeia_bound_ingestion_required");
+    }
+
     const execution = await this.syncs.begin({
       tenantId: context.tenantId,
       sourceId: source.id,
@@ -194,15 +203,42 @@ export class ConnectorRuntime {
         context,
         input.cursor,
       );
-      for (const fact of result.facts) {
-        await this.facts.ingest({
+      let inserted = 0;
+      let insertedKnown = true;
+      if (boundSource) {
+        const insertCount = await this.facts.ingestBoundBatch!({
           tenantId: context.tenantId,
-          productId: source.productId,
-          sourceId: source.id,
-          mappingVersion: source.mappingVersion,
-          fact,
+          expectedSource: boundSource,
+          facts: result.facts,
           correlationId: context.correlationId,
         });
+        if (!Number.isSafeInteger(insertCount) || insertCount < 0 || insertCount > result.facts.length) {
+          throw new Error("integration.canonical_fact_insert_count_invalid");
+        }
+        inserted = insertCount;
+      } else {
+        for (const fact of result.facts) {
+          const insertCount = await this.facts.ingest({
+            tenantId: context.tenantId,
+            productId: source.productId,
+            sourceId: source.id,
+            mappingVersion: source.mappingVersion,
+            fact,
+            correlationId: context.correlationId,
+          });
+          if (insertCount === undefined) insertedKnown = false;
+          else if (Number.isSafeInteger(insertCount) && insertCount >= 0 && insertCount <= 1) {
+            inserted += insertCount;
+          } else {
+            throw new Error("integration.canonical_fact_insert_count_invalid");
+          }
+        }
+      }
+      // A failed projection is retryable via this sync ledger: source facts were
+      // ingested idempotently and the materializer upserts by period. Never
+      // mark a sync complete when its governed trial metric was not updated.
+      if (source.sourceType === "iron-commercial-v1" && this.afterCanonicalSync) {
+        await this.afterCanonicalSync(context, source);
       }
       await this.syncs.complete({
         id: executionId,
@@ -215,12 +251,14 @@ export class ConnectorRuntime {
         executionId,
         correlationId: context.correlationId,
         ingested: result.facts.length,
+        inserted: insertedKnown ? inserted : null,
         rateLimitRemaining: result.rateLimitRemaining,
       });
       return {
         status: "completed" as const,
         executionId,
         ingested: result.facts.length,
+        inserted: insertedKnown ? inserted : null,
         nextCursor: result.nextCursor,
         rateLimitRemaining: result.rateLimitRemaining,
       };

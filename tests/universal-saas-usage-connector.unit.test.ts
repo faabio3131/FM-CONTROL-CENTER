@@ -167,7 +167,7 @@ describe("Universal SaaS C08 — signed-scope contract without billing authority
       { slug: "nfcore", status: "active" }, { slug: "gym-pro", status: "active" },
       { slug: "gym-pro", status: "active" }, { slug: "inactive", status: "archived" },
     ]);
-    expect(SAAS_ADAPTER_PROFILES).toHaveLength(3);
+    expect(SAAS_ADAPTER_PROFILES).toHaveLength(8);
     expect(profiles.filter(p => p.sourceType === UNIVERSAL_SAAS_SOURCE_TYPE)).toHaveLength(2);
     const generic = profiles.find(p => p.productSlug === "gym-pro");
     expect(generic?.secretRef).toBe(universalSaasSecretRef("gym-pro"));

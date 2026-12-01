@@ -3,6 +3,8 @@ import type { ProductRepository } from "@/domain/products/contracts";
 import { UNIVERSAL_SAAS_SOURCE_TYPE } from "@/domain/integration/universal-saas-contract";
 import { requirePermission, type TenantContext } from "@/domain/security/tenant-context";
 import { profileForSourceType, sourceMatchesAdapter, universalSaasProfileForProduct } from "@/application/integration/saas-adapter-profiles";
+import { ATENDEVENDEIA_COMMERCIAL_SOURCE_TYPE, ATENDEVENDEIA_USAGE_SOURCE_TYPE } from "@/domain/integration/atendevendeia-read-contract";
+import { validateAtendeVendeiaSource } from "@/infrastructure/integration/atendevendeia-read-transport";
 
 export class InvalidProductSourceBindingError extends Error {
   constructor() { super("integration.product_source_binding_invalid"); }
@@ -40,6 +42,10 @@ export class SourceRegistryService {
 
   async register(context: TenantContext, input: NewSourceDefinition): Promise<SourceDefinition> {
     requirePermission(context, "source:write");
+    // Normalize before adapter lookup: whitespace must not route a native
+    // source through the generic branch and turn it into a typed source later.
+    input = { ...input, sourceType: input.sourceType.trim(), authoritativeDomain: input.authoritativeDomain.trim(),
+      mappingVersion: input.mappingVersion?.trim() };
     validateSecretRef(input.secretRef);
     assertConfigContainsNoSecrets(input.config);
     if (!input.name.trim() || !input.sourceType.trim() || !input.authoritativeDomain.trim()) throw new Error("integration.source_definition_invalid");
@@ -86,6 +92,13 @@ export class SourceRegistryService {
           }, binding))
       ) {
         throw new InvalidProductSourceBindingError();
+      }
+      if (input.sourceType === ATENDEVENDEIA_COMMERCIAL_SOURCE_TYPE || input.sourceType === ATENDEVENDEIA_USAGE_SOURCE_TYPE) {
+        try {
+          validateAtendeVendeiaSource({ ...input, id: "preflight", tenantId: context.tenantId,
+            status: "configured", mappingVersion: input.mappingVersion ?? "", config: input.config ?? {} },
+          input.sourceType === ATENDEVENDEIA_COMMERCIAL_SOURCE_TYPE ? "commercial" : "usage");
+        } catch { throw new InvalidProductSourceBindingError(); }
       }
     }
     return this.sources.create(context.tenantId, {

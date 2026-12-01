@@ -15,8 +15,12 @@ import { PostgresSourceRepository } from "@/infrastructure/integration/postgres-
 import { PostgresProductRepository } from "@/infrastructure/products/postgres-product-repository";
 import { KordenaBillingControlService } from "@/application/integration/kordena-billing-control-service";
 import { BillingControlPanel } from "./billing-control-panel";
+import { IronCaktoRouteForm } from "./iron-cakto-route-form";
+import { readIronCaktoRoute, type IronCaktoRouteState } from "@/infrastructure/billing/postgres-iron-cakto-route";
 import { IronPayerEnrollmentPanel } from "./iron-payer-enrollment-panel";
 import { IronCommercialPlansPanel } from "./iron-commercial-plans-panel";
+import { IronEntitlementsGovernancePanel } from "./iron-entitlements-governance-panel";
+import { IronLegacyLimitsPanel } from "./iron-legacy-limits-panel";
 import { ProductBillingAuthorityService, type BillingProductPlanView, type BillingProductRouteView } from "@/application/billing/product-billing-authority-service";
 import { PostgresProductBillingAuthorityRepository } from "@/infrastructure/billing/postgres-product-billing-authority-repository";
 import { PostgresIronPlanMappingRepository } from "@/infrastructure/billing/postgres-iron-plan-mapping-repository";
@@ -114,6 +118,12 @@ export default async function ProductBillingPage({
     }
   }
 
+  let ironCaktoRoute: IronCaktoRouteState | "unavailable" = "unavailable";
+  if (isIron) {
+    try { ironCaktoRoute = await readIronCaktoRoute(context.tenantId, product.id); }
+    catch { /* unknown route state is never shown as missing */ }
+  }
+
   // Generic FM billing is the authority for ALL other SaaS products too.
   // Read-only introspection never derives a price from a remote connector.
   let genericPlans: readonly BillingProductPlanView[] | null = null;
@@ -198,6 +208,8 @@ export default async function ProductBillingPage({
         </article>
       </section>
 
+      {isIron ? <IronCaktoRouteForm productId={product.id} state={ironCaktoRoute}
+        canWrite={roleHasPermission(context.role,"billing:write") && (context.role==="owner"||context.role==="admin")} /> : null}
       {!isIron ? (
         <section className="executive-section" aria-label="Planos FM por produto">
           <div className="section-heading">
@@ -247,6 +259,15 @@ export default async function ProductBillingPage({
           </section>
         )
       ) : null}
+
+      {isIron ? <IronEntitlementsGovernancePanel
+        productId={product.id}
+        canWrite={roleHasPermission(context.role,"billing:write") &&
+          (context.role==="owner" || context.role==="admin")}
+      /> : null}
+      {isIron ? <IronLegacyLimitsPanel productId={product.id}
+        canWrite={roleHasPermission(context.role,"billing:write") &&
+          (context.role==="owner" || context.role==="admin")} /> : null}
 
       {isIron ? (
         ironSources.length!==1 || ironUnavailable ? (
