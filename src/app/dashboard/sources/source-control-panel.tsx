@@ -462,8 +462,9 @@ export function SourceControlPanel({ products, sources, canWrite, supportedAdapt
               </label>
               {profilesForSelectedProduct.length > 1 ? (
                 <label>
-                  Integração
+                  <span id="source-adapter-label">Integração</span>
                   <select
+                    aria-labelledby="source-adapter-label"
                     name="sourceType"
                     required
                     value={selectedSourceType}
