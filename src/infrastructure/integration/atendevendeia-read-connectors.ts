@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import type { Connector, ConnectorContext, ConnectorPullResult, SourceDefinition } from "@/domain/integration/contracts";
 import {
   ATENDEVENDEIA_COMMERCIAL_SOURCE_TYPE, ATENDEVENDEIA_USAGE_SOURCE_TYPE,
-  type AtendeVendeiaCommercialSnapshot, type AtendeVendeiaUsageSnapshot,
+  type AtendeVendeiaCommercialSnapshot, type AtendeVendeiaUsageSnapshot, type AtendeVendeiaQuotaSnapshot,
 } from "@/domain/integration/atendevendeia-read-contract";
 import { AtendeVendeiaReadTransport, type AtendeVendeiaTransportOptions } from "@/infrastructure/integration/atendevendeia-read-transport";
-import { parseAtendeVendeiaCommercial, parseAtendeVendeiaHealth, parseAtendeVendeiaUsage } from "@/infrastructure/integration/atendevendeia-read-parsers";
+import { parseAtendeVendeiaCommercial, parseAtendeVendeiaHealth, parseAtendeVendeiaUsage, parseAtendeVendeiaQuota } from "@/infrastructure/integration/atendevendeia-read-parsers";
 
 export class AtendeVendeiaCommercialConnector implements Connector {
   readonly sourceType = ATENDEVENDEIA_COMMERCIAL_SOURCE_TYPE;
@@ -37,6 +37,10 @@ export class AtendeVendeiaOperationalUsageConnector implements Connector {
   readonly capabilities = ["operational.recorded_usage.readonly", "health.signed"] as const;
   private readonly transport: AtendeVendeiaReadTransport;
   constructor(options: AtendeVendeiaTransportOptions = {}) { this.transport = new AtendeVendeiaReadTransport(options); }
+  async quotaSnapshot(context:ConnectorContext,source:SourceDefinition):Promise<AtendeVendeiaQuotaSnapshot>{
+    const result=await this.transport.read(context,source,"usage","quota");
+    return parseAtendeVendeiaQuota(result.data,result.asOf);
+  }
   async snapshot(context: ConnectorContext, source: SourceDefinition): Promise<AtendeVendeiaUsageSnapshot> {
     const result = await this.transport.read(context, source, "usage", "usage");
     return parseAtendeVendeiaUsage(result.data, result.asOf, Number(source.config.windowDays ?? 7));

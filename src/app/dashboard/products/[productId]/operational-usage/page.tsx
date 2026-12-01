@@ -6,6 +6,8 @@ import { projectOperationalUsage, quotaView } from "@/application/integration/un
 import { universalSaasProfileForProduct, sourceMatchesAdapter, profileForSourceType } from "@/application/integration/saas-adapter-profiles";
 import { projectOperationalUsageCoverage } from "@/application/integration/operational-usage-coverage";
 import { ATENDEVENDEIA_USAGE_SOURCE_TYPE } from "@/domain/integration/atendevendeia-read-contract";
+import { AtendeVendeiaOperationalUsageConnector } from "@/infrastructure/integration/atendevendeia-read-connectors";
+import type { AtendeVendeiaQuotaSnapshot } from "@/domain/integration/atendevendeia-read-contract";
 import { parseAtendeVendeiaUsage } from "@/infrastructure/integration/atendevendeia-read-parsers";
 import { SourceRegistryService } from "@/application/integration/source-registry-service";
 import { ProductNotFoundError, ProductRegistryService } from "@/application/products/product-registry-service";
@@ -80,6 +82,11 @@ export default async function OperationalUsagePage({
   const nativeProfile = product.slug === "atendevendeia" ? profileForSourceType(ATENDEVENDEIA_USAGE_SOURCE_TYPE) : undefined;
   const nativeSources = nativeProfile ? allSources.filter(source => source.tenantId === context.tenantId &&
     source.productId === product.id && sourceMatchesAdapter(source, nativeProfile)) : [];
+  const quotaSources=nativeSources.filter(source=>source.config.quotaEnabled===true);
+  let quotaSnapshot:AtendeVendeiaQuotaSnapshot|null=null;
+  if(quotaSources.length===1&&roleHasPermission(context.role,"integration:read")){
+    try{quotaSnapshot=await new AtendeVendeiaOperationalUsageConnector().quotaSnapshot({tenantId:context.tenantId,correlationId:context.correlationId,timeoutMs:8000},quotaSources[0]);}catch{/* Unavailable is not zero. */}
+  }
   const nativeObservations = nativeSources.length ? await db.select({
     id: canonicalFacts.id, payload: canonicalFacts.payload, sourceTimestamp: canonicalFacts.sourceTimestamp,
     ingestedAt: canonicalFacts.ingestedAt,
@@ -118,6 +125,21 @@ export default async function OperationalUsagePage({
         : "Sem evidência registrada"}</span></article>
       <article><strong>Autoridade</strong><span>Consumo reportado pelo SaaS, não pelo gateway</span></article>
     </section>
+    {nativeProfile ? <section className="executive-section" aria-label="Quotas transacionais AtendeVendeIA">
+      <div className="section-heading"><div><span className="eyebrow">C05 · Autoridade local</span><h2>Quotas e consumo mensal</h2></div><p>Somente leitura; limites e reservas são aplicados no SaaS.</p></div>
+      {!quotaSnapshot?<p role="status">Quotas indisponíveis. Exigem fonte única autorizada para C05; ausência de leitura não significa consumo zero.</p>:<>
+        <p>Período UTC: {quotaSnapshot.period_key} · observado {when(new Date(quotaSnapshot.as_of))}</p>
+        <div className="product-grid">{quotaSnapshot.tenants.map(tenant=><article className="product-card" key={tenant.tenantId}>
+          <strong>Tenant externo: {tenant.tenantId}</strong><small>{tenant.active?"Assinatura ativa":"Assinatura inativa ou ausente"}</small>
+          {tenant.metrics.map(m=><div key={m.metric} className="fmcc-universal-usage-metric" data-severity={m.blocked?"critical":m.thresholds.includes(90)?"warning":m.thresholds.includes(70)?"warning":"normal"}>
+            <span>{({aiActions:"Ações de IA",followUps:"Follow-ups",recoveryActions:"Recuperação"})[m.metric]}</span>
+            <strong>{m.used.toLocaleString("pt-BR")} / {m.limit===null?"indisponível":m.limit.toLocaleString("pt-BR")}</strong>
+            <small>{m.blocked?"Bloqueado":m.thresholds.length?"Alerta "+m.thresholds.at(-1)+"%":"Dentro do limite"}</small>
+            {m.limit!==null&&m.limit>0?<progress max={100} value={Math.min(100,m.used/m.limit*100)} aria-label={m.metric+" — consumo"}/>:null}
+          </div>)}
+        </article>)}</div>
+      </>}
+    </section>:null}
     {nativeProfile ? <section className="executive-section" aria-label="Consumo nativo AtendeVendeIA">
       <div className="section-heading">
         <div><span className="eyebrow">AtendeVendeIA · eventos registrados</span><h2>Retratos de consumo operacional</h2></div>
