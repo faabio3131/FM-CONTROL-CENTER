@@ -154,7 +154,7 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
           setPlan(""); setLocalPlan(""); setMappingApproval("");
           setFeedback({ tone: "success", text: "Vínculo de oferta publicado. Os direitos ficam associados à versão aprovada do catálogo." });
         } else if (current.request.action === "prepare") {
-          setRecoveryInput(null); setInvoiceId(""); setMappingId(""); setPayer(""); setTermsApproval("");
+          setRecoveryInput(null); setInvoiceId(""); setMappingId(""); setTermsApproval("");
           setPeriodStart(""); setPeriodEnd(""); setAdopt(false); setAdoptionId(""); setAdoptionVersion(""); setProjectionHash("");
           setFeedback({ tone: "success", text: "Termos preparados. A decisão aguarda verificação do pagamento antes da entrega." });
         } else if (current.request.action === "verify_and_queue") {
