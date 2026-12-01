@@ -1,4 +1,27 @@
 # FMCC — CHECKPOINT COMERCIAL (2026-10-19)
+
+## Checkpoint atual — AtendeVendeIA C08/C07, 30/11/2026
+
+Continuidade autorizada pelo Diretor após o fechamento da PR #44 do novo
+AtendeVendeIA (`ai-sales-saas-vendedor-ia`). Esta unidade reconcilia a PR #206
+universal sobre a main Command `ca411fe07555cf8422be51f8690131d69cd5a2a1` e
+implementa dois perfis nativos de leitura autenticada: assinatura local e uso
+cognitivo persistido, com chaves/escopos separados. O código é candidato;
+CI integral, teste cruzado e promoção devem ser comprovados no SHA final.
+
+Contrato, aceite e limites:
+[FMCC_ATENDEVENDEIA_C08_READ_V1_2026-11-30.md](../architecture/FMCC_ATENDEVENDEIA_C08_READ_V1_2026-11-30.md).
+Não reinicia o cronograma nem reabre o fechamento do predecessor. A integração
+antiga Assistant/VendeAtendeIA, o adapter universal e os adapters Kordena,
+IRON e NFCore são preservados. Licença C04, quota C05 e lifecycle C06 do novo
+SaaS não se tornam concluídos por esta conexão de leitura.
+
+O merge de código na main aciona o workflow Contabo. A autorização de produção
+permanece um limite operacional: concluir a candidata e os gates antes da
+decisão de promoção, sem alterar ou contornar o workflow de implantação.
+
+Os registros abaixo são históricos e conservam as evidências de cada unidade.
+
 ## O que foi feito nesta unidade
 - Planejamento documental dos sete fluxos C00–C09, sem alterações de runtime/DB/credenciais.
 - AGENTS.md novo na raiz para execução governada; pré-autorização condicionada de merge conforme instrução humana.

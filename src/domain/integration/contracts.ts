@@ -130,6 +130,16 @@ export interface SyncOperationalReader {
   ): Promise<SyncOperationalState>;
 }
 
+/** A complete native read result and the source snapshot that authorized it.
+ * Implementations must verify the current binding and insert the entire batch
+ * atomically; checking the source outside the write transaction is insufficient. */
+export interface BoundCanonicalFactBatch {
+  readonly tenantId: string;
+  readonly expectedSource: SourceDefinition;
+  readonly facts: readonly ConnectorFact[];
+  readonly correlationId: string;
+}
+
 export interface CanonicalFactRepository {
   ingest(input: {
     tenantId: string;
@@ -139,4 +149,6 @@ export interface CanonicalFactRepository {
     fact: ConnectorFact;
     correlationId: string;
   }): Promise<void | number>;
+  /** Required by the native AtendeVendeIA adapters, optional for legacy ones. */
+  ingestBoundBatch?(input: BoundCanonicalFactBatch): Promise<number>;
 }

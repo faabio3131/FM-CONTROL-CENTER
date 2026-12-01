@@ -6,7 +6,7 @@ import { productDefinitions } from "@/infrastructure/db/platform-schema";
 function mapProduct(row: typeof productDefinitions.$inferSelect): ProductDefinition {
   return {
     id: row.id, tenantId: row.tenantId, slug: row.slug, name: row.name,
-    status: row.status === "inactive" ? "inactive" : "active",
+    status: row.status === "active" ? "active" : "inactive",
   };
 }
 

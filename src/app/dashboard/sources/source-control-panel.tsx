@@ -6,6 +6,8 @@ import type { SaasAdapterProfile } from "@/application/integration/saas-adapter-
 import type { CommercialCoverageReport } from "@/application/integration/commercial-source-coverage";
 import type { NfcoreCognitiveCoverageReport } from "@/application/integration/nfcore-cognitive-coverage";
 import type { OperationalUsageCoverageReport } from "@/application/integration/operational-usage-coverage";
+import { UNIVERSAL_SAAS_SOURCE_TYPE } from "@/domain/integration/universal-saas-contract";
+import { ATENDEVENDEIA_COMMERCIAL_SOURCE_TYPE, ATENDEVENDEIA_USAGE_SOURCE_TYPE } from "@/domain/integration/atendevendeia-read-contract";
 
 type ProductOption = {
   id: string;
@@ -159,7 +161,9 @@ export function SourceControlPanel({ products, sources, canWrite, supportedAdapt
           secretRef: config.secretRef,
           mappingVersion: config.mappingVersion,
           freshnessSeconds,
-          config: { baseUrl },
+          config: config.sourceType === UNIVERSAL_SAAS_SOURCE_TYPE
+            ? { baseUrl, productSlug: product?.slug }
+            : { baseUrl },
         }),
       });
       const body = await json(response);
@@ -317,14 +321,15 @@ export function SourceControlPanel({ products, sources, canWrite, supportedAdapt
     const sourceType = product?.slug === "iron"
       ? "iron-usage-v1"
       : product?.slug === "nfcore"
-        ? "nfcore-operational-usage-v1" : null;
+        ? "nfcore-operational-usage-v1"
+        : product?.slug === "atendevendeia" ? ATENDEVENDEIA_USAGE_SOURCE_TYPE : null;
     return sourceType
       ? sources.find(item => item.productId === source.productId && item.sourceType === sourceType)
       : undefined;
   }
   function supportsOperationalUsage(source: SourceView): boolean {
     const product = products.find(item => item.id === source.productId);
-    return product?.slug === "iron" || product?.slug === "nfcore";
+    return product?.slug === "iron" || product?.slug === "nfcore" || product?.slug === "atendevendeia";
   }
 
   async function loadOperationalUsage(sourceId: string, usageSourceId?: string) {
@@ -351,8 +356,8 @@ export function SourceControlPanel({ products, sources, canWrite, supportedAdapt
       const coverage = body.coverage as OperationalUsageCoverageReport | undefined;
       if (!coverage || !Array.isArray(coverage.summary) ||
           !Array.isArray(coverage.groups) ||
-          !["iron-usage-v1", "nfcore-operational-usage-v1"].includes(coverage.source) ||
-          !["execution_count", "quota_usage"].includes(coverage.measurementKind)) {
+          !["iron-usage-v1", "nfcore-operational-usage-v1", ATENDEVENDEIA_USAGE_SOURCE_TYPE].includes(coverage.source) ||
+          !["execution_count", "quota_usage", "recorded_events"].includes(coverage.measurementKind)) {
         throw new Error("operational_usage.response_invalid");
       }
       setStates(current => ({
@@ -456,9 +461,10 @@ export function SourceControlPanel({ products, sources, canWrite, supportedAdapt
                 </select>
               </label>
               {profilesForSelectedProduct.length > 1 ? (
-                <label>
-                  Integração
+                <div className="source-adapter-field">
+                  <label htmlFor="source-adapter-select">Integração</label>
                   <select
+                    id="source-adapter-select"
                     name="sourceType"
                     required
                     value={selectedSourceType}
@@ -471,13 +477,13 @@ export function SourceControlPanel({ products, sources, canWrite, supportedAdapt
                       );
                       return (
                         <option key={profile.sourceType} value={profile.sourceType} disabled={registered}>
-                          {profile.title} — {profile.authoritativeDomain === "commercial" ? "Comercial" : "Cognitiva"}
+                          {profile.title} — {profile.authoritativeDomain === "commercial" ? "Comercial" : profile.authoritativeDomain === "cognitive" ? "Cognitiva" : "Operacional"}
                           {registered ? " (já cadastrada)" : ""}
                         </option>
                       );
                     })}
                   </select>
-                </label>
+                </div>
               ) : (
                 <input type="hidden" name="sourceType" value={selectedSourceType || (selection?.sourceType ?? "")} />
               )}
@@ -557,7 +563,7 @@ export function SourceControlPanel({ products, sources, canWrite, supportedAdapt
                   >
                     {busy === `health:${source.id}` ? "Testando…" : "Testar conexão"}
                   </button>
-                  {canWrite && source.authoritativeDomain !== "operational-usage" ? (
+                  {canWrite && (source.authoritativeDomain !== "operational-usage" || source.sourceType === ATENDEVENDEIA_USAGE_SOURCE_TYPE) ? (
                     <button
                       className="button"
                       type="button"
@@ -570,7 +576,8 @@ export function SourceControlPanel({ products, sources, canWrite, supportedAdapt
                   {canWrite && (
                     source.sourceType === "kordena-commercial-v1" ||
                     source.sourceType === "iron-commercial-v1" ||
-                    source.sourceType === "nfcore-commercial-v1"
+                    source.sourceType === "nfcore-commercial-v1" ||
+                    source.sourceType === ATENDEVENDEIA_COMMERCIAL_SOURCE_TYPE
                   ) ? (
                     <button
                       className="button"
@@ -603,7 +610,9 @@ export function SourceControlPanel({ products, sources, canWrite, supportedAdapt
                   ) : null}
                 </div>
                 {source.authoritativeDomain === "operational-usage" ? (
-                  <small>Consulta sob demanda, somente leitura. Nenhum dado é sincronizado para outra autoridade.</small>
+                  <small>{source.sourceType === ATENDEVENDEIA_USAGE_SOURCE_TYPE
+                    ? "Leitura de eventos persistidos. A sincronização registra um retrato agregado no Command; não altera quotas, contratos ou cobrança."
+                    : "Consulta sob demanda, somente leitura. Nenhum dado é sincronizado para outra autoridade."}</small>
                 ) : null}
                 {states[source.id]?.usageCoverageError ? (
                   <small role="alert">{states[source.id]?.usageCoverageError}</small>
@@ -657,6 +666,7 @@ export function SourceControlPanel({ products, sources, canWrite, supportedAdapt
                     <small>Valores ausentes permanecem indisponíveis, não zero.
                       Leitura sem identificação de tenants ou assinaturas individuais;
                       não certifica reconciliação externa.</small>
+                    {states[source.id]?.usageCoverage?.notes?.map(note => <small key={note}>{note}</small>)}
                   </div>
                 ) : null}
                 {states[source.id]?.cognitiveCoverageError ? (
@@ -718,7 +728,8 @@ export function SourceControlPanel({ products, sources, canWrite, supportedAdapt
                           <span>{item.label}</span>
                           <strong>{item.authority === "fm-command"
                             ? "Autoridade: FM Command"
-                            : `${item.reportedRecords} registro(s) reportado(s)`}</strong>
+                            : item.reportedRecords === null ? "Não integrado nesta leitura"
+                              : `${item.reportedRecords} registro(s) reportado(s)`}</strong>
                         </li>
                       ))}
                     </ul>
@@ -736,6 +747,7 @@ export function SourceControlPanel({ products, sources, canWrite, supportedAdapt
                       ? "declarada no snapshot" : "não certificada nesta consulta"}.</small>
                     <small>Essa leitura comprova campos disponíveis no contrato; não certifica
                       reconciliação de pagamentos, execução de todas as funções nem integração E2E.</small>
+                    {states[source.id]?.coverage?.notes?.map(note => <small key={note}>{note}</small>)}
                   </div>
                 ) : null}
                 {states[source.id]?.health ? <small role="status">{states[source.id]?.health}</small> : null}

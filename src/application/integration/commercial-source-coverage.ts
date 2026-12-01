@@ -1,6 +1,7 @@
 import type { KordenaCommercialSnapshot } from "@/infrastructure/integration/kordena-commercial-connector";
 import type { IronCommercialSnapshot } from "@/infrastructure/integration/iron-commercial-connector";
 import type { NfcoreCommercialSnapshot } from "@/infrastructure/integration/nfcore-commercial-connector";
+import type { AtendeVendeiaCommercialSnapshot } from "@/domain/integration/atendevendeia-read-contract";
 
 /**
  * A source may offer many business collections while its pull() persists only
@@ -10,12 +11,12 @@ import type { NfcoreCommercialSnapshot } from "@/infrastructure/integration/nfco
 export interface CommercialCoverageRow {
   readonly code: string;
   readonly label: string;
-  readonly reportedRecords: number;
+  readonly reportedRecords: number | null;
   readonly authority: "saas" | "fm-command";
 }
 
 export interface CommercialCoverageReport {
-  readonly source: "kordena-commercial-v1" | "iron-commercial-v1" | "nfcore-commercial-v1";
+  readonly source: "kordena-commercial-v1" | "iron-commercial-v1" | "nfcore-commercial-v1" | "atendevendeia-commercial-v1";
   readonly contract: string;
   readonly asOf: string;
   readonly snapshotFactCount: number;
@@ -24,9 +25,10 @@ export interface CommercialCoverageReport {
   readonly additionalTelemetry: "reported" | "not_in_this_snapshot";
   readonly billingFromFmCommand: boolean;
   readonly completeIntegrationCertified: false;
+  readonly notes?: readonly string[];
 }
 
-type InputSnapshot = KordenaCommercialSnapshot | IronCommercialSnapshot | NfcoreCommercialSnapshot;
+type InputSnapshot = KordenaCommercialSnapshot | IronCommercialSnapshot | NfcoreCommercialSnapshot | AtendeVendeiaCommercialSnapshot;
 type CollectionRow = { code: string; label: string };
 
 const KORDENA_COLLECTIONS: readonly CollectionRow[] = [
@@ -84,6 +86,13 @@ const NFCORE_SUMMARY: readonly CollectionRow[] = [
   { code: "suspended_subscriptions", label: "Assinaturas suspensas" },
   { code: "canceled_subscriptions", label: "Assinaturas canceladas" },
 ];
+const ATENDEVENDEIA_SUMMARY: readonly CollectionRow[] = [
+  { code: "local_tenant_count", label: "Tenants locais no escopo configurado" },
+  { code: "subscription_count", label: "Assinaturas locais registradas" },
+  { code: "active_subscription_count", label: "Assinaturas válidas no retrato local" },
+  { code: "inactive_subscription_count", label: "Assinaturas locais sem validade ativa" },
+  { code: "missing_subscription_count", label: "Tenants sem assinatura registrada" },
+];
 
 function safeCount(value: unknown): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
@@ -93,7 +102,7 @@ function safeCount(value: unknown): number {
 }
 
 export function projectCommercialCoverage(
-  sourceType: "kordena-commercial-v1" | "iron-commercial-v1" | "nfcore-commercial-v1",
+  sourceType: CommercialCoverageReport["source"],
   input: InputSnapshot,
 ): CommercialCoverageReport {
   if ((sourceType === "kordena-commercial-v1" &&
@@ -101,15 +110,18 @@ export function projectCommercialCoverage(
       (sourceType === "iron-commercial-v1" &&
        (input.schema_version !== "iron.fmcc.commercial.v1" || input.product_code !== "IRON_FIT_CORE")) ||
       (sourceType === "nfcore-commercial-v1" &&
-       (input.schema_version !== "nfcore.fmcc.commercial.v1" || input.product_code !== "NFCORE"))) {
+       (input.schema_version !== "nfcore.fmcc.commercial.v1" || input.product_code !== "NFCORE")) ||
+      (sourceType === "atendevendeia-commercial-v1" &&
+       (input.schema_version !== "atendevendeia.fmcc.commercial.v1" || input.product_code !== "ATENDEVENDEIA"))) {
     throw new Error("integration.commercial_coverage_contract_mismatch");
   }
   const date = new Date(input.as_of);
   if (Number.isNaN(date.getTime())) throw new Error("integration.commercial_coverage_date_invalid");
   const kordena = sourceType === "kordena-commercial-v1";
   const nfcore = sourceType === "nfcore-commercial-v1";
-  const rows = kordena || nfcore ? KORDENA_COLLECTIONS : IRON_COLLECTIONS;
-  const summaryFields = nfcore ? NFCORE_SUMMARY : kordena ? KORDENA_SUMMARY : IRON_SUMMARY;
+  const atende = sourceType === "atendevendeia-commercial-v1";
+  const rows = kordena || nfcore || atende ? KORDENA_COLLECTIONS : IRON_COLLECTIONS;
+  const summaryFields = atende ? ATENDEVENDEIA_SUMMARY : nfcore ? NFCORE_SUMMARY : kordena ? KORDENA_SUMMARY : IRON_SUMMARY;
   const raw = input as unknown as Record<string, unknown>;
   const claimedAuthority = input.coverage.billing_transactions === "FM_COMMAND_AUTHORITY";
   const collections = rows.map(row => {
@@ -117,14 +129,15 @@ export function projectCommercialCoverage(
     if (!Array.isArray(collection)) throw new Error("integration.commercial_coverage_collection_invalid");
     return {
       ...row,
-      reportedRecords: safeCount(collection.length),
+      reportedRecords: atende && ["product_accounts", "trials", "billing_transactions"].includes(row.code)
+        ? null : safeCount(collection.length),
       authority: (row.code === "billing_transactions" && claimedAuthority
         ? "fm-command" : "saas") as "fm-command" | "saas",
     };
   });
   if (!Array.isArray(input.facts)) throw new Error("integration.commercial_coverage_facts_invalid");
   const summary = summaryFields.flatMap(row => {
-    const value = input.summary[row.code];
+    const value = (input.summary as Readonly<Record<string, unknown>>)[row.code];
     return value === undefined ? [] : [{
       ...row,
       count: safeCount(value),
@@ -142,5 +155,10 @@ export function projectCommercialCoverage(
     additionalTelemetry: telemetry,
     billingFromFmCommand: claimedAuthority,
     completeIntegrationCertified: false,
+    ...(atende ? { notes: [
+      "O escopo contém apenas tenants locais explicitamente vinculados a esta fonte.",
+      "Planos e direitos são retratos locais; cobrança, trials, licença remota e quotas não são integrados por esta leitura.",
+      "Basic, Standard, Pro e Premium preservam os recursos do catálogo AtendeVendeIA; preços não são exportados.",
+    ] } : {}),
   };
 }

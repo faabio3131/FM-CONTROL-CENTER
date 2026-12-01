@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { AtendeVendeiaCommercialConnector, AtendeVendeiaOperationalUsageConnector } from "@/infrastructure/integration/atendevendeia-read-connectors";
 import { SourceRegistryService } from "@/application/integration/source-registry-service";
 import {
   SAAS_ADAPTER_PROFILES, profileForProductSlug, profileForSourceType,
@@ -30,6 +31,7 @@ describe("F07 Source Registry", () => {
       new KordenaCommercialConnector(), new IronCommercialConnector(),
       new NfcoreCognitiveConnector(), new NfcoreCommercialConnector(),
       new IronUsageConnector(), new NfcoreOperationalUsageConnector(),
+      new AtendeVendeiaCommercialConnector(), new AtendeVendeiaOperationalUsageConnector(),
     ];
     expect(SAAS_ADAPTER_PROFILES.map(p => p.sourceType).sort())
       .toEqual(implementations.map(c => c.sourceType).sort());
@@ -42,7 +44,9 @@ describe("F07 Source Registry", () => {
     for (const profile of SAAS_ADAPTER_PROFILES) {
       expect(profileForSourceType(profile.sourceType)).toBe(profile);
       expect(profile.mappingVersion).toBe(profile.sourceType);
-      expect(profile.secretRef).toMatch(/^env:[A-Z0-9_]+$/);
+      if (profile.productSlug === "atendevendeia") {
+        expect(profile.secretRef).toMatch(/^file:fmcc-atendevendeia-(commercial|usage)-read-binding$/);
+      } else expect(profile.secretRef).toMatch(/^env:[A-Z0-9_]+$/);
     }
     // Every productSlug must resolve to at least one profile, and every
     // profile that profileForProductSlug can reach must be found verbatim

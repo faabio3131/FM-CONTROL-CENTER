@@ -13,6 +13,7 @@ import {
   requirePermission,
 } from "@/domain/security/tenant-context";
 import { logEvent } from "@/infrastructure/observability/logger";
+import { isAtendeVendeiaBoundSourceType } from "@/domain/integration/atendevendeia-source-binding";
 
 export { RetryableConnectorError } from "@/domain/integration/contracts";
 
@@ -153,6 +154,12 @@ export class ConnectorRuntime {
       throw new ConnectorUnsupportedModeError();
     }
 
+    const boundSource = isAtendeVendeiaBoundSourceType(source.sourceType)
+      ? structuredClone(source) : undefined;
+    if (boundSource && (source.id !== input.sourceId || !this.facts.ingestBoundBatch)) {
+      throw new Error("integration.atendevendeia_bound_ingestion_required");
+    }
+
     const execution = await this.syncs.begin({
       tenantId: context.tenantId,
       sourceId: source.id,
@@ -198,20 +205,33 @@ export class ConnectorRuntime {
       );
       let inserted = 0;
       let insertedKnown = true;
-      for (const fact of result.facts) {
-        const insertCount = await this.facts.ingest({
+      if (boundSource) {
+        const insertCount = await this.facts.ingestBoundBatch!({
           tenantId: context.tenantId,
-          productId: source.productId,
-          sourceId: source.id,
-          mappingVersion: source.mappingVersion,
-          fact,
+          expectedSource: boundSource,
+          facts: result.facts,
           correlationId: context.correlationId,
         });
-        if (insertCount === undefined) insertedKnown = false;
-        else if (Number.isSafeInteger(insertCount) && insertCount >= 0 && insertCount <= 1) {
-          inserted += insertCount;
-        } else {
+        if (!Number.isSafeInteger(insertCount) || insertCount < 0 || insertCount > result.facts.length) {
           throw new Error("integration.canonical_fact_insert_count_invalid");
+        }
+        inserted = insertCount;
+      } else {
+        for (const fact of result.facts) {
+          const insertCount = await this.facts.ingest({
+            tenantId: context.tenantId,
+            productId: source.productId,
+            sourceId: source.id,
+            mappingVersion: source.mappingVersion,
+            fact,
+            correlationId: context.correlationId,
+          });
+          if (insertCount === undefined) insertedKnown = false;
+          else if (Number.isSafeInteger(insertCount) && insertCount >= 0 && insertCount <= 1) {
+            inserted += insertCount;
+          } else {
+            throw new Error("integration.canonical_fact_insert_count_invalid");
+          }
         }
       }
       // A failed projection is retryable via this sync ledger: source facts were

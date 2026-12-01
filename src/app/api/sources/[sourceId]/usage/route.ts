@@ -1,7 +1,7 @@
 import { headers } from "next/headers";
 import { NextResponse } from "next/server";
 import { recordAuditEvent } from "@/application/audit/record-audit-event";
-import { buildIronUsageConnector, buildNfcoreOperationalUsageConnector } from "@/application/integration/connector-composition";
+import { buildIronUsageConnector, buildNfcoreOperationalUsageConnector, buildAtendeVendeiaOperationalUsageConnector } from "@/application/integration/connector-composition";
 import { projectOperationalUsageCoverage } from "@/application/integration/operational-usage-coverage";
 import { profileForSourceType, sourceMatchesAdapter } from "@/application/integration/saas-adapter-profiles";
 import { resolveTenantContext } from "@/application/security/resolve-tenant-context";
@@ -11,6 +11,7 @@ import {
 } from "@/domain/security/tenant-context";
 import { IRON_USAGE_SOURCE_TYPE } from "@/infrastructure/integration/iron-usage-connector";
 import { NFCORE_OPERATIONAL_USAGE_SOURCE_TYPE } from "@/infrastructure/integration/nfcore-operational-usage-connector";
+import { ATENDEVENDEIA_USAGE_SOURCE_TYPE } from "@/domain/integration/atendevendeia-read-contract";
 import { PostgresSourceRepository } from "@/infrastructure/integration/postgres-repositories";
 import { PostgresProductRepository } from "@/infrastructure/products/postgres-product-repository";
 
@@ -35,7 +36,7 @@ export async function GET(
     const source = await new PostgresSourceRepository().findById(context.tenantId, sourceId);
     const type = source?.sourceType;
     if (!source || source.tenantId !== context.tenantId ||
-        (type !== IRON_USAGE_SOURCE_TYPE && type !== NFCORE_OPERATIONAL_USAGE_SOURCE_TYPE)) {
+        (type !== IRON_USAGE_SOURCE_TYPE && type !== NFCORE_OPERATIONAL_USAGE_SOURCE_TYPE && type !== ATENDEVENDEIA_USAGE_SOURCE_TYPE)) {
       return NextResponse.json({error:"operational_usage.source_not_found"},
         {status:404,headers:noStore});
     }
@@ -54,7 +55,9 @@ export async function GET(
     const scoped = { tenantId:context.tenantId, correlationId:context.correlationId, timeoutMs:8000 };
     const coverage = type === IRON_USAGE_SOURCE_TYPE
       ? projectOperationalUsageCoverage(type, await buildIronUsageConnector().snapshot(scoped, source))
-      : projectOperationalUsageCoverage(
+      : type === ATENDEVENDEIA_USAGE_SOURCE_TYPE
+        ? projectOperationalUsageCoverage(type, await buildAtendeVendeiaOperationalUsageConnector().snapshot(scoped, source))
+        : projectOperationalUsageCoverage(
           NFCORE_OPERATIONAL_USAGE_SOURCE_TYPE,
           await buildNfcoreOperationalUsageConnector().snapshot(scoped, source),
         );

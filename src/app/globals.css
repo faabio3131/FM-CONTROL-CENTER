@@ -65,7 +65,7 @@ code{word-break:break-word;color:var(--text-secondary)}
 .auth-card{max-width:560px}
 .auth-card h1{font-size:clamp(2.6rem,6vw,4rem)}
 form{display:grid;gap:16px;margin-top:24px}
-label{display:grid;gap:8px;font-size:.88rem;color:var(--text-secondary);font-weight:650}
+label,.source-adapter-field{display:grid;gap:8px;font-size:.88rem;color:var(--text-secondary);font-weight:650}
 input,select{width:100%;min-height:44px;padding:11px 13px;border-radius:11px;border:1px solid var(--line);background:#0B0B0D;color:var(--text)}
 input::placeholder{color:#76767A}
 input:hover,select:hover{border-color:var(--line-strong)}
@@ -2060,3 +2060,16 @@ form.card>label{margin-top:2px}
 }
 .fmcc-source-coverage-close:hover{background:rgba(251,191,113,.13)}
 .fmcc-source-coverage-close:focus-visible{outline:2px solid #fbbf71;outline-offset:3px}
+/* SaaS universal v1 — visualização com estados semânticos de consumo declarado. */
+.fmcc-universal-usage-metric{display:flex;gap:6px;flex-direction:column;
+  padding:9px 11px;margin-top:9px;border-radius:10px;
+  border:1px solid rgba(125,143,172,.23);background:rgba(6,17,43,.55)}
+.fmcc-universal-usage-metric span{font-size:.76rem;color:var(--text-secondary)}
+.fmcc-universal-usage-metric strong{font-size:.82rem;overflow-wrap:anywhere;color:#cbd5e1}
+.fmcc-universal-usage-metric[data-severity="normal"] strong{color:#86efac}
+.fmcc-universal-usage-metric[data-severity="warning"] strong{color:#fcd34d}
+.fmcc-universal-usage-metric[data-severity="critical"] strong{color:#fca5a5}
+.fmcc-universal-usage-metric progress{height:8px;width:100%;accent-color:#64748b}
+.fmcc-universal-usage-metric[data-severity="normal"] progress{accent-color:#22c55e}
+.fmcc-universal-usage-metric[data-severity="warning"] progress{accent-color:#f59e0b}
+.fmcc-universal-usage-metric[data-severity="critical"] progress{accent-color:#ef4444}

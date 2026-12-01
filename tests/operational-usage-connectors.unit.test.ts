@@ -94,7 +94,7 @@ function nf(fetcher:typeof fetch, s=settings) {
 describe("C08 real S2S operational usage read models", () => {
   it("registers independent operational-usage profiles without mixing other domains", () => {
     expect(SAAS_ADAPTER_PROFILES.filter(p=>p.authoritativeDomain==="operational-usage").map(p=>p.sourceType).sort())
-      .toEqual(["iron-usage-v1","nfcore-operational-usage-v1"]);
+      .toEqual(["atendevendeia-operational-usage-v1","iron-usage-v1","nfcore-operational-usage-v1"]);
     for (const type of [IRON_USAGE_SOURCE_TYPE,NFCORE_OPERATIONAL_USAGE_SOURCE_TYPE]) {
       const profile=profileForSourceType(type);
       expect(profile).toBeDefined();

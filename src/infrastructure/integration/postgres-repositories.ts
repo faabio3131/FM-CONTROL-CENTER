@@ -1,5 +1,6 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import type {
+  BoundCanonicalFactBatch,
   CanonicalFactRepository,
   NewSourceDefinition,
   SourceDefinition,
@@ -13,9 +14,15 @@ import type {
 import { db } from "@/infrastructure/db/client";
 import {
   canonicalFacts,
+  productDefinitions,
   sourceDefinitions,
   syncExecutions,
 } from "@/infrastructure/db/platform-schema";
+import {
+  AtendeVendeiaSourceBindingError,
+  assertAtendeVendeiaSourceBinding,
+  isAtendeVendeiaBoundSourceType,
+} from "@/domain/integration/atendevendeia-source-binding";
 
 function scopedSyncIdempotencyKey(
   sourceId: string,
@@ -349,6 +356,47 @@ export class PostgresSyncRepository
 export class PostgresCanonicalFactRepository
   implements CanonicalFactRepository
 {
+  async ingestBoundBatch(input: BoundCanonicalFactBatch): Promise<number> {
+    // Freeze the snapshot before the first await. The caller's object cannot
+    // change the authorized scope while this transaction waits for a lock.
+    const expected = structuredClone(input.expectedSource);
+    if (input.tenantId !== expected.tenantId || !expected.productId ||
+      !isAtendeVendeiaBoundSourceType(expected.sourceType)) {
+      throw new AtendeVendeiaSourceBindingError();
+    }
+    const values = input.facts.map(fact => ({
+      tenantId: input.tenantId,
+      productId: expected.productId,
+      sourceId: expected.id,
+      externalId: fact.externalId,
+      factType: fact.factType,
+      payload: structuredClone(fact.payload),
+      mappingVersion: expected.mappingVersion,
+      sourceTimestamp: new Date(fact.sourceTimestamp),
+      provenance: { correlationId: input.correlationId },
+    }));
+    return db.transaction(async tx => {
+      // Always lock product first, then source. SHARE conflicts with deletion,
+      // rebinding and status changes and permits independent read ingestions.
+      // No network call or filesystem read occurs under these database locks.
+      const [product] = await tx.select().from(productDefinitions).where(and(
+        eq(productDefinitions.tenantId, input.tenantId),
+        eq(productDefinitions.id, expected.productId!),
+      )).for("share").limit(1);
+      const [source] = await tx.select().from(sourceDefinitions).where(and(
+        eq(sourceDefinitions.tenantId, input.tenantId),
+        eq(sourceDefinitions.id, expected.id),
+      )).for("share").limit(1);
+      assertAtendeVendeiaSourceBinding(expected, source ? mapSource(source) : null,
+        product ? { ...product, status: product.status as "active" | "inactive" } : null);
+      // Empty pulls must still revalidate; they cannot certify a revoked source.
+      if (values.length === 0) return 0;
+      const inserted = await tx.insert(canonicalFacts).values(values)
+        .onConflictDoNothing().returning({ id: canonicalFacts.id });
+      return inserted.length;
+    });
+  }
+
   async ingest(input: {
     tenantId: string;
     productId?: string;
