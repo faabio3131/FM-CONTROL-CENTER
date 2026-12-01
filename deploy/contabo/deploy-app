@@ -206,6 +206,7 @@ deploy_main() {
     }
     # Arm only for this recovery override, so checkout/tag failures cannot leave
     # a changed persistent flag or continue to start the previous app.
+    rollback_exit_status=0
     trap '
       rollback_exit_status=$?
       trap - EXIT
