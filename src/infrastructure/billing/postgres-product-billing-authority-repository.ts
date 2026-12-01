@@ -24,6 +24,8 @@ import {
   billingSubscriptions,
 } from "@/infrastructure/db/billing-schema";
 import { productDefinitions, sourceDefinitions } from "@/infrastructure/db/platform-schema";
+import { atendeNativeLicenseMappings } from "@/infrastructure/db/atende-native-license-schema";
+import { ATENDE_T12_SHA256, ATENDE_T12_VERSION } from "@/domain/billing/atende-native-license";
 import { readIronPlanMappings, resolveIronPlanMapping, type IronVersionedPlanMapping } from "@/domain/billing/iron-versioned-plan-mapping";
 
 function asInterval(value: string): "monthly" | "yearly" {
@@ -287,7 +289,7 @@ export class PostgresProductBillingAuthorityRepository implements ProductBilling
     // IRON invoices and immutable version bindings must never be repriced by an
     // upsert of the same commercial code. New terms require a NEW plan code.
     // Conflict is rejected atomically by PostgreSQL rather than a racy pre-read.
-    const [row] = product.slug === FMCC_IRON_PRODUCT_SLUG
+    const [row] = [FMCC_IRON_PRODUCT_SLUG, "atendevendeia"].includes(product.slug)
       ? await insertPlan.onConflictDoNothing({
           target: [billingProductPlans.tenantId, billingProductPlans.productId, billingProductPlans.planCode],
         }).returning()
@@ -301,7 +303,7 @@ export class PostgresProductBillingAuthorityRepository implements ProductBilling
             updatedAt: new Date(),
           },
         }).returning();
-    if (!row) throw new Error("billing.iron_plan_code_immutable");
+    if (!row) throw new Error(product.slug === "atendevendeia" ? "billing.atende_plan_code_immutable" : "billing.iron_plan_code_immutable");
     return {
       id: row.id,
       productId: row.productId,
@@ -482,6 +484,17 @@ export class PostgresProductBillingAuthorityRepository implements ProductBilling
         eq(billingProductPlans.status, "active"),
       )).limit(1);
       if (!plan) throw new Error("billing.plan_not_found");
+
+      if (product.slug === "atendevendeia") {
+        const [mapping] = await tx.select().from(atendeNativeLicenseMappings).where(and(
+          eq(atendeNativeLicenseMappings.tenantId, input.tenantId), eq(atendeNativeLicenseMappings.productId, input.productId),
+          eq(atendeNativeLicenseMappings.planCode, input.planCode),
+        )).limit(1);
+        if (!mapping || mapping.planId !== plan.id || mapping.amountMinor !== plan.amountMinor ||
+          mapping.currency !== plan.currency || mapping.interval !== plan.interval || mapping.planName !== plan.name ||
+          mapping.catalogVersion !== ATENDE_T12_VERSION || mapping.catalogSha256 !== ATENDE_T12_SHA256)
+          throw new Error("billing.atende_immutable_mapping_required");
+      }
 
       if (product.slug === FMCC_IRON_PRODUCT_SLUG) {
         // Fail closed BEFORE issuing an IRON invoice if no approved immutable

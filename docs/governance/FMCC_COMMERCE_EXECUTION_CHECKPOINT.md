@@ -1,43 +1,36 @@
 # FMCC — CHECKPOINT COMERCIAL (2026-10-19)
 
-## Checkpoint atual — C04 AtendeVendeIA em construção, 30/11/2026
+## Checkpoint atual — AtendeVendeIA C04 nativa, 30/11/2026
 
-C08/C07 integrado na main Command `3f784a698bdf15132fc6378af386fb6729ed70bf`
-pela PR #206, com cinco CIs pós-merge SUCCESS e publicação concluída conforme
-evidência da PR. Contraparte Atende #46 na main
-`1601c2c042f597e3aa49ed3b6046213dcf1a4404`. O registro C08 abaixo é histórico.
+D1–D4 da ADR-018 foram aprovadas expressamente pelo Diretor (“sim aprovo”),
+sobre a revisão documental `f7328026` da PR Atende #47. A unidade implementa
+mapping imutável do catálogo T12, termos pagos explícitos, prova GET de
+liquidação, binding de licença, outbox/lease, HTTPS HMAC, recibo e reconciliação,
+retry do mesmo comando com nova prova/backoff/orçamento, API e painel FM.
 
-A candidata consolidada [Command #236](https://github.com/faabio3131/FM-CONTROL-CENTER/pull/236)
-e sua contraparte [Atende #47](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/pull/47)
-constroem o perfil C04 de primeira concessão paga a um tenant existente sem
-assinatura local. Incluem diagnóstico C01–C03, mapping/catalogo imutáveis,
-janela contratual explícita, prova financeira nativa, binding independente,
-outbox, entrega assinada, receptor transacional e confirmação/reconciliação.
-O par genérico `paid/received` e uma leitura C08 continuam insuficientes.
+Base Command: `3f784a698bdf15132fc6378af386fb6729ed70bf`. Base Atende:
+`1601c2c042f597e3aa49ed3b6046213dcf1a4404`. Contrato, instalação privada,
+limites e recuperação em
+[FMCC_ATENDEVENDEIA_C04_NATIVE_LICENSE_2026-11-30.md](../architecture/FMCC_ATENDEVENDEIA_C04_NATIVE_LICENSE_2026-11-30.md).
+A migração 0027 publicada permanece intacta; a 0028 consolida o domínio completo
+e recusa dados candidatos antigos sem reconciliação explícita. Ambas foram
+exercitadas somente em banco descartável. O preflight comercial do executor
+paralelo foi incorporado como diagnóstico somente leitura, preservando os
+commits publicados como ancestrais e um único contrato de concessão.
 
-Escopo, ameaças, operação, testes e retorno:
-[contrato C04 implementado](../architecture/FMCC_ATENDEVENDEIA_C04_FIRST_PAID_GRANT_V1_2026-11-30.md)
-e [limite do diagnóstico inicial](FMCC_ATENDEVENDEIA_C04_COMMERCIAL_PREFLIGHT_2026-11-30.md).
-Estado: implementação candidata; CI e revisão final devem ser comprovadas no
-SHA exato nas PRs. O teste cruzado executa adapters reais com PostgreSQL,
-HTTPS e Firestore descartáveis, sem PSP real. O preflight permanece somente
-leitura e seus indicadores não concedem licença.
+A candidata contém os testes SQL, HTTP, UI/browser e contrato cruzado real
+Command → HTTPS Atende → Firestore, incluindo duas identidades locais, ACK
+perdido/reinício, adoção e divergência. Os gates das duas PRs identificam os
+SHAs finais e resultados; somente CI verde nesses HEADs permite declarar a
+entrega interna. Nenhum resultado skipped é certificado como executado.
 
-Existe agora uma migration aditiva `0027_atende_native_paid_license` na
-candidata. Nenhuma migration produtiva, credencial real, cobrança, ativação C08
-ou publicação foi executada nesta construção. A correção do rollback operacional
-com migrations, registrada na PR #206 e preparada separadamente na
-[PR #237](https://github.com/faabio3131/FM-CONTROL-CENTER/pull/237), precede eventual
-publicação que use esse caminho, inclusive a instalação explícita do executável
-no host. Merge em main aciona Contabo e mantém autorização própria.
+Próximo marco: fechar os gates C04 e seguir C05 de consumo/quota local.
+C04 não configura cadastros reais, credenciais, preços reais, pagamento, IAM
+ou operação. A main Command aciona implantação Contabo; a decisão de promoção
+precisa tratar esse efeito operacional. Não alterar o workflow para contorná-lo.
+A certificação integral Claude Code permanece exclusiva do final V1.0.
 
-Engenharia C04 já autorizada pela continuidade; trial/gratuidade, extensão
-versus C06 e adoção/reativação de assinaturas atuais não são considerados
-aprovados nem proibidos pelo perfil inicial. Assinaturas anteriores permanecem
-intactas. C05/C06 e certificação integral V1.0 continuam posteriores; esta
-revisão não marca esses blocos ou o C04 integral como entregues.
-
-## Checkpoint histórico — AtendeVendeIA C08/C07, 30/11/2026
+## Histórico — AtendeVendeIA C08/C07, 30/11/2026
 
 Continuidade autorizada pelo Diretor após o fechamento da PR #44 do novo
 AtendeVendeIA (`ai-sales-saas-vendedor-ia`). Esta unidade reconcilia a PR #206

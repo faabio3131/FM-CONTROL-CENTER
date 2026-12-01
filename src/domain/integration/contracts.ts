@@ -1,4 +1,4 @@
-export type ConnectorSyncMode = "pull" | "webhook" | "hybrid";
+export type ConnectorSyncMode = "pull" | "webhook" | "hybrid" | "push";
 export type SourceStatus =
   | "configured"
   | "healthy"

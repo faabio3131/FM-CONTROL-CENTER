@@ -2,7 +2,7 @@
 
 Data: 30/11/2026, America/Sao_Paulo. Limite do diagnóstico inicial C01–C03.
 A [PR #236](https://github.com/faabio3131/FM-CONTROL-CENTER/pull/236) também contém
-[o perfil nativo de concessão paga](../architecture/FMCC_ATENDEVENDEIA_C04_FIRST_PAID_GRANT_V1_2026-11-30.md).
+[a C04 nativa completa](../architecture/FMCC_ATENDEVENDEIA_C04_NATIVE_LICENSE_2026-11-30.md).
 Validação e revisão devem ser registradas no SHA publicado de cada escopo.
 
 ## Unidade e autoridade
@@ -15,11 +15,11 @@ main `1601c2c042f597e3aa49ed3b6046213dcf1a4404`.
 
 Esta unidade implementa a entrada explicitamente prevista: comprovação dos
 vínculos comerciais existentes e identificação das provas ausentes. Não
-implementa a entrega de licença. Mantém C04 aberto na mesma candidata até
-seus contratos e testes próprios; C05 e C06 permanecem posteriores. A
+implementa a entrega de licença. O diagnóstico por si só não encerra C04, cuja entrega depende da candidata
+completa e dos seus gates; C05 e C06 permanecem posteriores. A
 [ADR-018 na PR #47](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/pull/47)
-é a especificação candidata da contraparte, com políticas materiais ainda
-discriminadas como propostas. A autorização existente de engenharia C04
+é a especificação da contraparte. D1–D4 foram aprovadas expressamente pelo
+Diretor nesta sessão, e a candidata completa implementa esse aceite. A autorização existente de engenharia C04
 não depende de aprovar novamente HMAC, CAS, testes ou isolamento.
 
 O plano mestre F07/F14/F17 e o WP C04 continuam sendo as referências. Esta

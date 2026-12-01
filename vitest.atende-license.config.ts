@@ -1,10 +1,11 @@
 import { defineConfig } from "vitest/config";
 
-/** Requires both real disposable stores and the native consumer HTTPS router. */
+/** Deliberately excluded from npm test: this gate requires both real disposable
+ * persistence engines and the other repository's actual HTTPS router. */
 export default defineConfig({
   test: {
     environment: "node",
-    include: ["tests/atende-license-cross-runtime.scenario.ts"],
+    include: ["tests/atendevendeia-license-cross-runtime.scenario.ts"],
     fileParallelism: false,
     sequence: { concurrent: false },
     testTimeout: 30_000,

@@ -15,7 +15,7 @@ on:
       - "src/application/billing/**"
       - "src/domain/billing/**"
       - "tests/billing-*.test.ts"
-      - "tests/atende-license-*.test.ts"
+      - "tests/atende-license-preflight-*.test.ts"
       - "tests/cakto-*.test.ts"
       - "tests/iron-ai-credit-*.test.ts"
       - "src/app/api/webhooks/iron/cakto/**"
@@ -68,16 +68,6 @@ jobs:
         run: npm ci
       - name: Execute Drizzle migrations in disposable PostgreSQL
         run: npm run db:migrate
-      - name: AtendeVendeIA C04 canonical commercial preflight in disposable PostgreSQL
-        env:
-          FMCC_ATENDE_PREFLIGHT_PG_TEST: "YES"
-          BETTER_AUTH_SECRET: "ci-only-atende-preflight-isolated-secret-20261130"
-        run: npx vitest run tests/atende-license-preflight-postgres.test.ts
-      - name: AtendeVendeIA C04 native source, immutable terms and durable outbox
-        env:
-          FMCC_ATENDE_SOURCE_PG_TEST: "YES"
-          BETTER_AUTH_SECRET: "ci-only-atende-source-isolated-secret-20261130"
-        run: npx vitest run --no-file-parallelism tests/atende-license-source-postgres.test.ts tests/atende-license-console-postgres.test.ts
       - name: F11 IRON canonical trial source materialization in disposable PostgreSQL
         env:
           FMCC_IRON_TRIAL_PG_TEST: "YES"
@@ -91,6 +81,11 @@ jobs:
         run: node scripts/iron-entitlement-outbox-pg-certification.mjs
       - name: Billing unit and route authorization tests
         run: npx vitest run tests/billing-payment-attribution.test.ts tests/billing-secret-resolver.test.ts tests/billing-asaas-sandbox-client.test.ts tests/billing-canonical-service.test.ts tests/billing-sandbox-reconcile-route.test.ts tests/billing-asaas-production-pilot.test.ts tests/billing-asaas-production-readonly.test.ts
+      - name: Native AtendeVendeIA C04 immutable offer, settlement, outbox and receipt
+        env:
+          BETTER_AUTH_SECRET: "ci-only-atende-c04-auth-secret-0000000000000000000000"
+          FMCC_ATENDE_PREFLIGHT_PG_TEST: "YES"
+        run: npx vitest run tests/billing-atende-native-license-postgres.test.ts tests/billing-atende-license-consolidation-postgres.test.ts tests/atende-license-preflight-postgres.test.ts
       - name: C06 lifecycle intent single-use and idempotency in disposable PostgreSQL
         run: npx vitest run tests/subscription-lifecycle-intent-postgres.test.ts
         env:

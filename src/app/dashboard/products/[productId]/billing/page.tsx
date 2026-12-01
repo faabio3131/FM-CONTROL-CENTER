@@ -29,10 +29,6 @@ import { IronCommercialConnector, IRON_COMMERCIAL_SOURCE_TYPE, IRON_COMMERCIAL_S
 import { AtendeLicensePreflightService } from "@/application/billing/atende-license-preflight-service";
 import { PostgresAtendeLicensePreflightRepository } from "@/infrastructure/billing/postgres-atende-license-preflight-repository";
 import { AtendeLicensePreflightPanel } from "./atende-license-preflight-panel";
-import { AtendeLicenseConsoleService } from "@/application/billing/atende-license-console-service";
-import { PostgresAtendeLicenseConsoleRepository } from "@/infrastructure/billing/postgres-atende-license-console";
-import type { AtendeLicenseConsoleStatus } from "@/domain/billing/atende-license-console";
-import { AtendeLicenseOperationsPanel } from "./atende-license-operations-panel";
 
 export default async function ProductBillingPage({
   params,
@@ -182,8 +178,8 @@ export default async function ProductBillingPage({
     }
   }
 
-  // This diagnostic is limited to the FM organization and never invokes a
-  // connector. The service repeats authorization and canonical scope checks.
+  // C01-C03 diagnostic only: no SaaS/PSP call or license mutation. The service
+  // repeats corporate authorization and revalidates the selected database chain.
   const showAtendePreflight = product.slug === "atendevendeia" &&
     context.tenantId === process.env.FM_COMMAND_PLATFORM_ORGANIZATION_ID &&
     (context.role === "owner" || context.role === "admin");
@@ -191,17 +187,10 @@ export default async function ProductBillingPage({
   let atendeReport: Awaited<ReturnType<AtendeLicensePreflightService["inspect"]>> | null = null;
   let atendeError: string | null = null;
   let atendeSelected: string | undefined;
-  let atendeConsoleStatus: AtendeLicenseConsoleStatus | null = null;
   if (showAtendePreflight) {
     const preflight = new AtendeLicensePreflightService(new PostgresAtendeLicensePreflightRepository());
     try {
-      const [candidates, consoleStatus] = await Promise.allSettled([
-        preflight.listCandidates(context, product.id),
-        new AtendeLicenseConsoleService(new PostgresAtendeLicenseConsoleRepository()).list(context, product.id),
-      ]);
-      if (consoleStatus.status === "fulfilled") atendeConsoleStatus = consoleStatus.value;
-      if (candidates.status !== "fulfilled") throw candidates.reason;
-      atendeCandidates = candidates.value;
+      atendeCandidates = await preflight.listCandidates(context, product.id);
       const selection = (await searchParams)?.c04Selection;
       if (selection !== undefined) {
         const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
@@ -209,8 +198,6 @@ export default async function ProductBillingPage({
         if (!match) {
           atendeError = "Selecione uma fatura válida deste produto para verificar os vínculos.";
         } else {
-          // A form option is only a selector. inspect() revalidates all IDs
-          // from an independently authorized, consistent database snapshot.
           atendeReport = await preflight.inspect(context, {
             productId: product.id, subscriptionId: match[1], invoiceId: match[2],
           });
@@ -235,6 +222,12 @@ export default async function ProductBillingPage({
             protegidas e não são exibidas nesta interface.
           </p>
         </div>
+        {product.slug === "atendevendeia" && product.status === "active" &&
+          context.tenantId === process.env.FM_COMMAND_PLATFORM_ORGANIZATION_ID &&
+          (context.role === "owner" || context.role === "admin") &&
+          roleHasPermission(context.role, "commercial:read") ? (
+          <Link className="button" href={`/dashboard/products/${product.id}/billing/licenses`}>Licenças AtendeVendeIA</Link>
+        ) : null}
         <Link className="button" href={`/dashboard/products/${product.id}`}>
           Voltar ao produto
         </Link>
@@ -296,7 +289,6 @@ export default async function ProductBillingPage({
         productId={product.id} candidates={atendeCandidates} report={atendeReport}
         error={atendeError} selected={atendeSelected}
       /> : null}
-      {showAtendePreflight ? <AtendeLicenseOperationsPanel productId={product.id} initialStatus={atendeConsoleStatus} /> : null}
 
       {isIron ? (
         ironPlansAvailable ? (

@@ -8,8 +8,8 @@ const ports = vi.hoisted(() => ({ lookup: vi.fn(), request: vi.fn() }));
 vi.mock('node:dns/promises', () => ({ lookup: ports.lookup }));
 vi.mock('node:https', () => ({ request: ports.request }));
 
-import { ATENDE_LICENSE_APPLY_PATH } from '../src/domain/billing/atende-license-contract';
-import { PinnedHttpsLicenseNetwork, type AtendeLicenseNetworkRequest } from '../src/infrastructure/integration/atende-license-transport';
+import { COMMAND_LICENSE_APPLY_PATH as ATENDE_LICENSE_APPLY_PATH } from '../src/domain/integration/atendevendeia-license-contract';
+import { PinnedHttpsLicenseNetwork, type AtendeLicenseNetworkRequest } from '../src/infrastructure/integration/atende-license-network';
 
 const input = (): AtendeLicenseNetworkRequest => ({ origin: 'https://licensed.example.test', path: ATENDE_LICENSE_APPLY_PATH,
   headers: { 'content-type': 'application/json' }, body: Buffer.from('{}'), signal: new AbortController().signal });

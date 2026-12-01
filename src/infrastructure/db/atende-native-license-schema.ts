@@ -1,0 +1,78 @@
+import { sql } from "drizzle-orm";
+import { bigint, check, foreignKey, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { billingInvoices } from "./billing-schema";
+import { productDefinitions } from "./platform-schema";
+
+/** Native Atende metadata references canonical billing; it is not another billing ledger. */
+export const atendeNativeLicenseMappings = pgTable("fmcc_atende_native_license_mapping", {
+  id: uuid("id").defaultRandom().primaryKey(), tenantId: text("tenant_id").notNull(),
+  productId: uuid("product_id").notNull(), planId: uuid("plan_id").notNull(),
+  planCode: text("plan_code").notNull(), mappingRevision: integer("mapping_revision").notNull().default(1),
+  commercialPlanRevision: integer("commercial_plan_revision").notNull().default(1),
+  localPlanCode: text("local_plan_code").notNull(), catalogVersion: text("catalog_version").notNull(),
+  catalogSha256: text("catalog_sha256").notNull(), amountMinor: bigint("amount_minor", { mode: "number" }).notNull(),
+  currency: text("currency").notNull(), interval: text("interval").notNull(),
+  planName: text("plan_name").notNull(), sourceRef: text("source_ref").notNull(), actorId: text("actor_id").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, t => [
+  uniqueIndex("fmcc_atende_native_mapping_scope_uq").on(t.tenantId, t.productId, t.id),
+  uniqueIndex("fmcc_atende_native_mapping_offer_uq").on(t.tenantId, t.productId, t.planCode),
+  foreignKey({ name: "fmcc_atende_native_mapping_product_fk", columns: [t.tenantId, t.productId], foreignColumns: [productDefinitions.tenantId, productDefinitions.id] }),
+  check("fmcc_atende_native_mapping_revision_ck", sql`${t.mappingRevision} = 1 AND ${t.commercialPlanRevision} = 1`),
+  check("fmcc_atende_native_mapping_plan_ck", sql`${t.localPlanCode} in ('BASIC','STANDARD','PRO','PREMIUM') AND ${t.amountMinor}>0 AND ${t.currency}='BRL'`),
+]);
+export const atendeNativeLicenseBindings = pgTable("fmcc_atende_native_license_binding", {
+  id: uuid("id").defaultRandom().primaryKey(), tenantId: text("tenant_id").notNull(),
+  productId: uuid("product_id").notNull(), sourceId: uuid("source_id").notNull(), customerId: uuid("customer_id").notNull(),
+  customerBindingId: uuid("customer_binding_id").notNull(), subscriptionId: uuid("subscription_id").notNull(),
+  localTenantId: text("local_tenant_id").notNull(), mappingId: uuid("mapping_id").notNull(),
+  lastRevision: integer("last_revision").notNull().default(0), projectionSha256: text("projection_sha256"),
+  periodStart: timestamp("period_start", { withTimezone: true }), periodEnd: timestamp("period_end", { withTimezone: true }),
+  reviewRequired: text("review_required"), createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, t => [
+  uniqueIndex("fmcc_atende_native_binding_scope_uq").on(t.tenantId, t.productId, t.id),
+  uniqueIndex("fmcc_atende_native_binding_subscription_uq").on(t.tenantId, t.productId, t.subscriptionId),
+  uniqueIndex("fmcc_atende_native_binding_local_tenant_uq").on(t.tenantId, t.productId, t.localTenantId),
+  foreignKey({ name: "fmcc_atende_native_binding_mapping_fk", columns: [t.tenantId, t.productId, t.mappingId], foreignColumns: [atendeNativeLicenseMappings.tenantId, atendeNativeLicenseMappings.productId, atendeNativeLicenseMappings.id] }),
+  check("fmcc_atende_native_binding_revision_ck", sql`${t.lastRevision} >= 0`),
+]);
+export const atendeNativeLicenseDecisions = pgTable("fmcc_atende_native_license_decision", {
+  id: uuid("id").defaultRandom().primaryKey(), tenantId: text("tenant_id").notNull(), productId: uuid("product_id").notNull(),
+  licenseId: uuid("license_id").notNull(), invoiceId: uuid("invoice_id").notNull(), operationId: uuid("operation_id").notNull(),
+  commandId: uuid("command_id").notNull(), inputHash: text("input_hash").notNull(),
+  terms: jsonb("terms").notNull(), sourceSnapshotHash: text("source_snapshot_hash").notNull(),
+  canonicalSnapshotHash: text("canonical_snapshot_hash"), proofState: text("proof_state").notNull().default("prepared"),
+  proofOutcome: text("proof_outcome"), verifiedAt: timestamp("verified_at", { withTimezone: true }),
+  proofRevision: integer("proof_revision").notNull().default(0),
+  proofClaim: uuid("proof_claim"), proofClaimedAt: timestamp("proof_claimed_at", { withTimezone: true }),
+  actorId: text("actor_id").notNull(), createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, t => [
+  uniqueIndex("fmcc_atende_native_decision_scope_uq").on(t.tenantId, t.productId, t.id),
+  uniqueIndex("fmcc_atende_native_decision_invoice_uq").on(t.tenantId, t.invoiceId),
+  uniqueIndex("fmcc_atende_native_decision_operation_uq").on(t.tenantId, t.operationId),
+  uniqueIndex("fmcc_atende_native_decision_command_uq").on(t.tenantId, t.commandId),
+  foreignKey({ name: "fmcc_atende_native_decision_license_fk", columns: [t.tenantId, t.productId, t.licenseId], foreignColumns: [atendeNativeLicenseBindings.tenantId, atendeNativeLicenseBindings.productId, atendeNativeLicenseBindings.id] }),
+  foreignKey({ name: "fmcc_atende_native_decision_invoice_fk", columns: [t.tenantId, t.invoiceId], foreignColumns: [billingInvoices.tenantId, billingInvoices.id] }),
+  check("fmcc_atende_native_decision_state_ck", sql`${t.proofState} in ('prepared','checking','verified','needs_attention')`),
+]);
+export const atendeNativeLicenseOutbox = pgTable("fmcc_atende_native_license_outbox", {
+  id: uuid("id").primaryKey(), tenantId: text("tenant_id").notNull(), productId: uuid("product_id").notNull(),
+  licenseId: uuid("license_id").notNull(), decisionId: uuid("decision_id").notNull(), invoiceId: uuid("invoice_id").notNull(),
+  revision: integer("revision").notNull(), body: text("body").notNull(), bodySha256: text("body_sha256").notNull(),
+  state: text("state").notNull().default("pending"), claimToken: uuid("claim_token"),
+  leaseUntil: timestamp("lease_until", { withTimezone: true }), attempts: integer("attempts").notNull().default(0),
+  applyAttempts: integer("apply_attempts").notNull().default(0), readbackAttempts: integer("readback_attempts").notNull().default(0),
+  nextApplyAt: timestamp("next_apply_at", { withTimezone: true }), nextReceiptAt: timestamp("next_receipt_at", { withTimezone: true }),
+  lastNotFoundAt: timestamp("last_not_found_at", { withTimezone: true }), lastNotFoundCurrent: jsonb("last_not_found_current"),
+  lastNotFoundProofRevision: integer("last_not_found_proof_revision"),
+  receipt: jsonb("receipt"), currentProjection: jsonb("current_projection"), reviewRequired: text("review_required"),
+  lastError: text("last_error"), createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+}, t => [
+  uniqueIndex("fmcc_atende_native_outbox_invoice_uq").on(t.tenantId, t.invoiceId),
+  uniqueIndex("fmcc_atende_native_outbox_revision_uq").on(t.tenantId, t.licenseId, t.revision),
+  foreignKey({ name: "fmcc_atende_native_outbox_decision_fk", columns: [t.tenantId, t.productId, t.decisionId], foreignColumns: [atendeNativeLicenseDecisions.tenantId, atendeNativeLicenseDecisions.productId, atendeNativeLicenseDecisions.id] }),
+  index("fmcc_atende_native_outbox_claim_idx").on(t.tenantId, t.state, t.createdAt),
+  check("fmcc_atende_native_outbox_state_ck", sql`${t.state} in ('pending','processing','unknown','delivered','blocked')`),
+  check("fmcc_atende_native_outbox_revision_ck", sql`${t.revision}>0 AND ${t.attempts}=${t.applyAttempts}+${t.readbackAttempts} AND ${t.applyAttempts}>=0 AND ${t.applyAttempts}<=3 AND ${t.readbackAttempts}>=0 AND ${t.readbackAttempts}<=12`),
+]);

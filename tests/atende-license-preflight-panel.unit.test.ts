@@ -48,10 +48,14 @@ describe("Atende C04 preflight operator presentation", () => {
     expect(result).toContain("Registro encontrado");
     expect(result).toContain("Registro ausente");
     expect(result).toContain("Divergência encontrada");
-    expect(result).toContain("Ainda não comprovado");
+    expect(result).toContain("Não verificado nesta consulta");
     expect(result).toContain("Nenhuma licença foi concedida");
     expect(result).toContain("Os estados locais de pagamento não bastam");
     expect(result).not.toContain("Licença aprovada");
+    expect(result).toContain("não altera nem substitui essa evidência");
+    expect(result).not.toContain("Ainda faltam comprovações para entregar a licença");
+    expect(result).toContain(`href="/dashboard/products/${productId}/billing/licenses"`);
+    expect(result).not.toContain("/atende-license/status");
   });
   it("makes truncation and errors explicit without discarding them into an empty state", () => {
     const result = html({ candidates: { ...props.candidates!, truncated: true }, error: "Não foi possível comprovar este vínculo comercial." });

@@ -94,8 +94,8 @@ function productScope(product: AtendePreflightProduct | null, tenantId: string, 
 }
 
 /** C01-C03 diagnosis only. Recorded billing status is never a license or a
- * provider settlement attestation. The missing native C04 contracts stay
- * explicit even if every local row says paid/received/active. */
+ * provider settlement attestation. Native C04 proofs are outside this query,
+ * even if every local row says paid/received/active. */
 export class AtendeLicensePreflightService {
   constructor(private readonly repository: AtendeLicensePreflightRepository) {}
 
@@ -161,7 +161,7 @@ export class AtendeLicensePreflightService {
       ? "observed" : "inconsistent");
     add("payment_record", payment ? "observed" : "missing");
     // This initial diagnostic does not read the native C04 proof tables. The
-    // source service independently validates those authorities. C08 rows,
+    // native license service independently validates those authorities. C08 rows,
     // planCode, paidThrough, invoice.createdAt and normalized payment status
     // must never substitute for their native evidence.
     for (const code of ["immutable_plan_mapping", "contract_period_start", "canonical_settlement",

@@ -1,98 +1,213 @@
-import { test, expect, type Page } from '@playwright/test';
-import { build } from 'esbuild';
-import path from 'node:path';
-import { atendeConsoleStatusFixture, consoleIds } from '../tests/fixtures/atende-license-console.fixture';
-import type { AtendeLicenseConsoleStatus } from '../src/domain/billing/atende-license-console';
+import { test, expect, type Page, type Route } from "@playwright/test";
+import { build } from "esbuild";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { licenseUiFixture, uiCatalog, uiCommand, uiDecision, uiId, uiSourceContract } from "../tests/support/atende-license-ui-fixture";
+import type { AtendeLicenseView } from "../src/app/dashboard/products/[productId]/billing/licenses/license-view";
 
-let bundle = '';
+const origin = "https://c04-ui.example.test";
+let script = "", css = "";
 test.beforeAll(async () => {
-  // Exercise the actual client component without requiring live billing records,
-  // credentials, database mutations or a payment provider.
-  const result = await build({ stdin: { contents: `import React from 'react'; import { createRoot } from 'react-dom/client';
-    import { AtendeLicenseOperationsPanel } from './src/app/dashboard/products/[productId]/billing/atende-license-operations-panel';
-    createRoot(document.getElementById('root')).render(React.createElement(AtendeLicenseOperationsPanel,{productId:${JSON.stringify(consoleIds.product)}}));`,
-    resolveDir: process.cwd(), sourcefile: 'synthetic-c04-panel.tsx', loader: 'tsx' },
-  bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic',
-  alias: { '@': path.join(process.cwd(), 'src') }, define: { 'process.env.NODE_ENV': '"production"' } });
-  bundle = result.outputFiles[0].text;
+  const bundle = await build({ stdin: { contents: `import {createElement} from 'react'; import {createRoot} from 'react-dom/client';
+    import {AtendeLicensePanel} from './src/app/dashboard/products/[productId]/billing/licenses/atende-license-panel';
+    createRoot(document.getElementById('root')).render(createElement(AtendeLicensePanel, window.__C04_PROPS__));`,
+    resolveDir: process.cwd(), loader: "tsx" }, outfile: "/tmp/fmcc-c04-browser.js", bundle: true, write: false,
+    platform: "browser", format: "iife", jsx: "automatic", define: { "process.env.NODE_ENV": '"production"' },
+    loader: { ".css": "local-css" } });
+  script = bundle.outputFiles.find(file => file.path.endsWith(".js"))!.text;
+  css = readFileSync(resolve("src/app/globals.css"), "utf8") + "\n" + bundle.outputFiles.find(file => file.path.endsWith(".css"))!.text;
 });
-async function screen(page: Page, options: {
-  status?: AtendeLicenseConsoleStatus; initialGetError?: boolean; postStatus?: number;
-} = {}) {
-  const posts: unknown[] = [], errors: string[] = [];
-  let reads = 0;
-  page.on('pageerror', error => errors.push(error.message));
-  await page.route('**/synthetic-c04-console', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>C04 synthetic UI</title></head><body><div id="root"></div><script src="/synthetic-c04-panel.js" defer></script></body></html>' }));
-  await page.route('**/synthetic-c04-panel.js', route => route.fulfill({ contentType: 'application/javascript', body: bundle }));
-  await page.route(`**/api/billing/products/${consoleIds.product}/atende-license**`, async route => {
-    const request = route.request();
-    if (request.method() === 'GET' && new URL(request.url()).pathname.endsWith('/status')) {
-      reads++;
-      return route.fulfill({ status: options.initialGetError && reads === 1 ? 503 : 200, json: options.status ?? atendeConsoleStatusFixture() });
-    }
-    expect(request.method()).toBe('POST');
-    expect(new URL(request.url()).pathname).toBe(`/api/billing/products/${consoleIds.product}/atende-license`);
-    posts.push(request.postDataJSON());
-    return route.fulfill({ status: options.postStatus ?? 200, json: { result: { state: 'uncertain' } } });
+
+async function mount(page: Page, view: AtendeLicenseView, options: { canWrite?: boolean;
+  post?: (route: Route, body: Record<string, unknown>) => Promise<void> } = {}) {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  await page.route("**/*", async route => {
+    const request = route.request(), url = new URL(request.url());
+    if (url.origin !== origin) return route.abort();
+    if (request.method() === "POST") return options.post ? options.post(route, request.postDataJSON()) : route.fulfill({ status: 403, json: { error: "denied" } });
+    if (url.pathname.startsWith("/api/")) return route.fulfill({ status: 200, json: view });
+    return route.fulfill({ contentType: "text/html", body: '<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>C04 UI fixture</title><body><main class="dashboard-shell"><div id="root"></div></main></body></html>' });
   });
-  await page.goto('/synthetic-c04-console');
-  await expect(page.getByRole('heading', { name: 'Licença paga e acompanhamento da entrega' })).toBeVisible();
-  return { posts, errors, reads: () => reads };
+  await page.goto(origin);
+  await page.addStyleTag({ content: css });
+  await page.evaluate(props => { Object.assign(window, { __C04_PROPS__: props }); }, {
+    productId: uiId(1), initialView: view, canWrite: options.canWrite ?? true, catalog: uiCatalog, sourceContract: uiSourceContract,
+  });
+  await page.addScriptTag({ content: script });
+  await expect(page.getByRole("heading", { name: "Operação de licenças", exact: true })).toBeVisible();
+  return errors;
 }
 
-test('C04 loads explicitly, submits the selected approved window and clears the password before presenting refreshed status', async ({ page }) => {
-  const state = await screen(page);
-  expect(state.reads()).toBe(0); expect(state.posts).toEqual([]);
-  await page.getByRole('button', { name: 'Atualizar consulta de licenças' }).click();
-  // These labels wrap their selects, so Playwright label text includes options.
-  // Existing unique IDs identify each select without broad text matching.
-  await expect(page.locator('select#atende-c04-operation')).toBeVisible();
-  await page.locator('select#atende-c04-operation').selectOption('register_contract');
-  await page.locator('select#atende-c04-invoice').selectOption(consoleIds.invoice);
-  await page.locator('select#atende-c04-contract-binding').selectOption(consoleIds.binding);
-  await page.locator('select#atende-c04-contract-mapping').selectOption(consoleIds.mapping);
-  await expect(page.getByLabel('Fim registrado na fatura (UTC)')).toHaveValue('2027-01-01 12:00:00 UTC');
-  await expect(page.getByLabel('Fim registrado na fatura (UTC)')).toHaveAttribute('readonly', '');
-  await page.getByLabel('Início contratado (UTC)', { exact: true }).fill('2026-12-01T06:30');
-  await page.getByLabel('Referência do documento aprovado', { exact: false }).fill('synthetic:contract:approved');
-  await page.getByLabel('Senha administrativa para esta operação', { exact: true }).fill('synthetic-ui-password');
-  await page.getByRole('button', { name: 'Executar operação selecionada' }).click();
-  await expect(page.getByText('Solicitação processada. Consulte o estado da fila e a evidência registrada abaixo.')).toBeVisible();
-  expect(state.posts).toEqual([{ action: 'register_contract', password: 'synthetic-ui-password', input: {
-    invoiceId: consoleIds.invoice, writeBindingId: consoleIds.binding, mappingId: consoleIds.mapping,
-    periodStart: '2026-12-01T06:30:00.000Z', periodEnd: '2027-01-01T12:00:00.000Z', sourceRef: 'synthetic:contract:approved',
-  } }]);
-  await expect(page.getByLabel('Senha administrativa para esta operação', { exact: true })).toHaveValue('');
-  await expect.poll(state.reads).toBe(2); expect(state.errors).toEqual([]);
-  await expect(page.getByText('A vigência atual do direito não é comprovada por esta consulta local.', { exact: false })).toBeVisible();
-});
-
-for (const postStatus of [403, 503]) test(`C04 creates a fresh observation ID and clears step-up after HTTP ${postStatus} without claiming success`, async ({ page }) => {
-  const state = await screen(page, { postStatus });
-  await page.getByRole('button', { name: 'Atualizar consulta de licenças' }).click();
-  await page.locator('select#atende-c04-operation').selectOption('observe_payment');
-  await page.locator('select#atende-c04-contract').selectOption(consoleIds.contract);
-  const password = page.getByLabel('Senha administrativa para esta operação', { exact: true });
-  await password.fill('synthetic-ui-password');
-  await page.getByRole('button', { name: 'Executar operação selecionada' }).click();
-  await expect(page.getByRole('alert')).toContainText(postStatus === 403 ? 'A operação não foi autorizada' : 'O resultado desta operação não foi confirmado');
-  expect(state.posts).toHaveLength(1);
-  expect(state.posts[0]).toEqual({ action: 'observe_payment', password: 'synthetic-ui-password', input: {
-    contractId: consoleIds.contract, observationId: expect.stringMatching(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/),
+test("publica vínculo com prévia, preço canônico e senha efêmera; dupla submissão produz um POST", async ({ page }) => {
+  const view = licenseUiFixture(), writes: Record<string, unknown>[] = [];
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const errors = await mount(page, view, { post: async (route, body) => {
+    writes.push(body); await gate;
+    const input = body.input as { planCode: string; localPlanCode: "STANDARD"; sourceRef: string };
+    const mapping = { ...view.mappings[0], id: uiId(44), plan_code: input.planCode, local_plan_code: input.localPlanCode,
+      amount_minor: "29900", source_ref: input.sourceRef };
+    view.mappings.push(mapping); await route.fulfill({ status: 200, json: { result: mapping } });
   } });
-  await expect(password).toHaveValue(''); expect(state.reads()).toBe(1); expect(state.errors).toEqual([]);
-  await expect(page.getByText('Solicitação processada.', { exact: false })).toHaveCount(0);
+  await page.getByLabel("Oferta comercial cadastrada").selectOption("STANDARD_MONTHLY");
+  await page.getByRole("combobox", { name: "Plano no AtendeVendeIA", exact: true }).selectOption("STANDARD");
+  await page.getByLabel("Referência da aprovação do vínculo").fill("approval/test-standard");
+  await page.getByRole("button", { name: "Revisar vínculo da oferta" }).click();
+  await expect(page.getByRole("heading", { name: "Revisar vínculo imutável da oferta" })).toBeFocused();
+  await expect(page.getByText(/299,00 · mensal/)).toBeVisible();
+  await page.getByLabel("Senha da conta corporativa FM").fill("test-only-password");
+  await page.getByLabel("Senha da conta corporativa FM").evaluate(input => {
+    const form = (input as HTMLInputElement).form!; form.requestSubmit(); form.requestSubmit();
+  });
+  await expect.poll(() => writes.length).toBe(1);
+  expect(writes[0]).toEqual({ action: "publish_mapping", password: "test-only-password", input: {
+    planCode: "STANDARD_MONTHLY", localPlanCode: "STANDARD", sourceRef: "approval/test-standard",
+  } });
+  await expect(page.getByLabel("Senha da conta corporativa FM")).toHaveValue("");
+  release(); await expect(page.getByText("Vínculo de oferta publicado.", { exact: false })).toBeVisible();
+  await expect(page.getByLabel("Senha da conta corporativa FM")).toHaveCount(0);
+  expect(await page.evaluate(() => ({ local: localStorage.length, session: sessionStorage.length }))).toEqual({ local: 0, session: 0 });
+  expect(errors).toEqual([]);
 });
 
-test('C04 exposes unavailable reads and disabled operations without automatic requests or empty-state claims', async ({ page }) => {
-  const status = atendeConsoleStatusFixture();
-  const state = await screen(page, { initialGetError: true, status: { ...status, availability: { ...status.availability, operationsEnabled: false } } });
-  await page.getByRole('button', { name: 'Atualizar consulta de licenças' }).click();
-  await expect(page.getByRole('alert')).toContainText('A consulta está indisponível');
-  await expect(page.getByText('Nenhum comando de entrega foi localizado nesta consulta.')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Atualizar consulta de licenças' }).click();
-  await expect(page.getByText('Operações indisponíveis neste ambiente.', { exact: false })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Executar operação selecionada' })).toBeDisabled();
-  await expect(page.getByLabel('Senha administrativa para esta operação', { exact: true })).toBeDisabled();
-  expect(state.posts).toEqual([]); expect(state.reads()).toBe(2); expect(state.errors).toEqual([]);
+test("exibe totais completos da fila e horário do servidor sem confundir a lista limitada", async ({ page }) => {
+  const view = licenseUiFixture(); view.commands = [uiCommand("unknown")];
+  view.deliveryTotals = { pending: 120, processing: 2, unknown: 17, delivered: 421, blocked: 3 };
+  view.truncated.commands = true;
+  const errors = await mount(page, view, { canWrite: false });
+  const totals = page.getByLabel("Totais da fila de entrega");
+  await expect(totals.getByText("421", { exact: true })).toBeVisible();
+  await expect(totals.getByText("17", { exact: true })).toBeVisible();
+  await expect(page.getByText("Os totais também incluem os comandos fora desta lista", { exact: false })).toBeVisible();
+  await expect(page.getByText("Consulta registrada em", { exact: false })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Revisar entrega", exact: true })).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("preserva operação e corpo após falha de preparação e recupera por repetição idempotente explícita", async ({ page }) => {
+  const view = licenseUiFixture(), writes: Record<string, unknown>[] = [];
+  const errors = await mount(page, view, { post: async (route, body) => {
+    writes.push(body);
+    if (writes.length === 1) return route.fulfill({ status: 503, json: { error: "atende.license.unavailable" } });
+    const input = body.input as ReturnType<typeof uiDecision>["terms"];
+    const decision = { ...uiDecision(), terms: { ...uiDecision().terms, ...input } };
+    view.decisions.push(decision); view.options.invoices[0].decisionId = decision.id;
+    await route.fulfill({ status: 200, json: { result: decision } });
+  } });
+  await page.getByRole("combobox", { name: "Fatura cadastrada", exact: true }).selectOption(uiId(6));
+  await page.getByLabel("Vínculo aprovado do plano").selectOption(uiId(4));
+  await page.getByRole("combobox", { name: "Fonte de entrega de licença", exact: true }).selectOption(uiId(5));
+  await page.getByLabel("Início do período pago (UTC)").fill("2026-12-01T12:00");
+  await expect(page.getByLabel("Fim exclusivo do período pago (UTC)")).toHaveAttribute("readonly", "");
+  await page.getByLabel("Pagador Asaas aprovado para esta fatura").fill("cus_test");
+  await page.getByLabel("Referência da aprovação do período e pagador").fill("approval/test-period");
+  await page.getByRole("button", { name: "Revisar preparação da licença", exact: true }).click();
+  await page.getByLabel("Senha da conta corporativa FM").fill("test-only-password");
+  await page.getByRole("button", { name: "Aprovar preparação", exact: true }).click();
+  await expect(page.getByText(/Existe uma preparação com confirmação pendente/)).toBeVisible();
+  await expect(page.getByLabel("Senha da conta corporativa FM")).toHaveValue("");
+  await page.getByRole("button", { name: "Fechar prévia e consultar histórico" }).click();
+  await expect(page.getByRole("combobox", { name: "Fatura cadastrada", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "Revisar a mesma preparação", exact: true }).click();
+  await page.getByLabel("Senha da conta corporativa FM").fill("new-test-only-password");
+  await page.getByRole("button", { name: "Aprovar preparação", exact: true }).click();
+  await expect(page.getByText("Termos preparados. A decisão aguarda verificação", { exact: false })).toBeVisible();
+  expect(writes).toHaveLength(2); expect(writes[1].input).toEqual(writes[0].input);
+  const input = writes[0].input as Record<string, unknown>;
+  expect(input.periodStart).toBe("2026-12-01T12:00:00.000Z"); expect(input.periodEnd).toBe(view.options.invoices[0].periodEnd);
+  for (const forbidden of ["tenantId", "amountMinor", "provider", "gatewayAccountId", "features", "effectiveLimits"]) expect(input).not.toHaveProperty(forbidden);
+  expect(await page.evaluate(() => ({ local: localStorage.length, session: sessionStorage.length }))).toEqual({ local: 0, session: 0 });
+  expect(errors.filter(e => !e.includes("503"))).toEqual([]);
+});
+
+test("cadastra fonte com finalidade C04 fixa e recusa URL com credencial antes do POST", async ({ page }) => {
+  const view = licenseUiFixture(), writes: Record<string, unknown>[] = [];
+  const errors = await mount(page, view, { post: async (route, body) => {
+    writes.push(body);
+    const source: Record<string, unknown> = { ...body, id: uiId(55) }; delete source.password;
+    view.options.sources.push({ id: uiId(55), name: String(body.name), origin: String((body.config as { baseUrl: string }).baseUrl) });
+    await route.fulfill({ status: 201, json: source });
+  } });
+  await page.getByText("Cadastrar fonte de licença", { exact: true }).click();
+  await page.getByLabel("Nome da fonte de licença").fill("Atende secundário");
+  await page.getByLabel("Origem HTTPS do AtendeVendeIA").fill("https://username:password@atende.example.test");
+  await page.getByRole("button", { name: "Revisar cadastro da fonte" }).click();
+  await expect(page.getByRole("alert")).toContainText("sem caminho, usuário, senha ou parâmetros");
+  expect(writes).toHaveLength(0);
+  await page.getByLabel("Origem HTTPS do AtendeVendeIA").fill("https://new-atende.example.test/");
+  await page.getByRole("button", { name: "Revisar cadastro da fonte" }).click();
+  await page.getByLabel("Senha da conta corporativa FM").fill("test-only-password");
+  await page.getByRole("button", { name: "Cadastrar fonte de licença", exact: true }).click();
+  await expect(page.getByText("Fonte de licença cadastrada.", { exact: false })).toBeVisible();
+  expect(writes[0]).toEqual({ ...uiSourceContract, productId: uiId(1), name: "Atende secundário",
+    config: { baseUrl: "https://new-atende.example.test" }, password: "test-only-password" });
+  expect(JSON.stringify(writes[0])).not.toContain("READ_BINDINGS"); expect(errors).toEqual([]);
+});
+
+test("resultado incerto só oferece recibo e não transforma erro de permissão em entrega", async ({ page }) => {
+  const view = licenseUiFixture(); view.commands = [uiCommand("unknown")]; view.decisions = [uiDecision()];
+  const writes: Record<string, unknown>[] = [];
+  await mount(page, view, { post: async (route, body) => { writes.push(body); await route.fulfill({ status: 403, json: { error: "atende.license.fm_authority_required" } }); } });
+  await expect(page.getByRole("button", { name: "Revisar entrega", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Revisar verificação do pagamento", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Revisar consulta do recibo", exact: true }).click();
+  await page.getByLabel("Senha da conta corporativa FM").fill("test-only-password");
+  await page.getByRole("button", { name: "Consultar recibo", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("Acesso não autorizado");
+  await expect(page.getByLabel("Senha da conta corporativa FM")).toHaveValue("");
+  expect(writes).toEqual([{ action: "reconcile", commandId: uiId(13), password: "test-only-password" }]);
+  await expect(page.getByText("Resultado incerto · revisão 1", { exact: true })).toBeVisible();
+});
+
+test("recupera somente o comando exato após consulta sem recibo e nova prova financeira", async ({ page }) => {
+  const view = licenseUiFixture(), now = Date.now(); view.observedAt = now;
+  const command = { ...uiCommand("unknown"), apply_attempts: 1, readback_attempts: 1,
+    last_not_found_at: new Date(now - 1000).toISOString(), last_not_found_proof_revision: 1 };
+  const decision = { ...uiDecision(), proof_state: "verified", proof_outcome: "settled_verified", proof_revision: 2,
+    verified_at: new Date(now).toISOString() };
+  view.commands = [command]; view.decisions = [decision]; const writes: unknown[] = [];
+  const errors = await mount(page, view, { post: async (route, body) => {
+    writes.push(body); command.state = "delivered"; command.apply_attempts = 2;
+    command.receipt = { revision: 1, applied_at: new Date(now).toISOString(), projection_sha256: "b".repeat(64) };
+    await route.fulfill({ status: 200, json: { result: { commandId: command.id, state: "delivered", reviewRequired: null } } });
+  } });
+  await page.getByRole("button", { name: "Revisar recuperação da mesma entrega", exact: true }).click();
+  await expect(page.getByText("Esta recuperação mantém o mesmo comando", { exact: false })).toBeVisible();
+  await page.getByLabel("Senha da conta corporativa FM").fill("test-only-password");
+  await page.getByRole("button", { name: "Confirmar recuperação da mesma entrega", exact: true }).click();
+  await expect(page.getByText("Recibo de entrega registrado.", { exact: false })).toBeVisible();
+  expect(writes).toEqual([{ action: "retry_exact", commandId: command.id, password: "test-only-password" }]);
+  await expect(page.getByRole("button", { name: "Revisar recuperação da mesma entrega", exact: true })).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("respeita consulta sem escrita, flags desligadas e largura mobile sem overflow", async ({ page }, testInfo) => {
+  const view = licenseUiFixture(); view.commands = [uiCommand()]; view.decisions = [uiDecision()];
+  view.capabilities.deliveryEnabled = false; view.capabilities.verificationEnabled = false;
+  const writes: unknown[] = [];
+  const errors = await mount(page, view, { canWrite: false, post: async (route, body) => { writes.push(body); await route.abort(); } });
+  await expect(page.locator("form")).toHaveCount(0); await expect(page.locator('input[type="password"]')).toHaveCount(0);
+  await expect(page.getByRole("button")).toHaveCount(1);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
+  expect(overflow).toBe(false); expect(writes).toEqual([]); expect(errors).toEqual([]);
+  await page.screenshot({ path: testInfo.outputPath("mobile-read-only.png"), fullPage: true });
+});
+
+test("expõe e copia somente referências canônicas para provisionar o receptor", async ({ page }) => {
+  const view = licenseUiFixture(); view.commands = [uiCommand()];
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+  const errors = await mount(page, view);
+  await page.getByText("Dados para configurar o vínculo no AtendeVendeIA", { exact: true }).click();
+  await expect(page.getByText("tenant-ui", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Copiar referências do vínculo", exact: true }).click();
+  await expect(page.getByText("Referências do vínculo copiadas", { exact: false })).toBeVisible();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(JSON.parse(copied)).toEqual(view.commands[0].receiverHandoff);
+  for (const forbidden of ["password", "secret", "keyIds", "generation", "actor", "expiry"]) expect(copied).not.toContain(forbidden);
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1)).toBe(false);
+  expect(errors).toEqual([]);
 });

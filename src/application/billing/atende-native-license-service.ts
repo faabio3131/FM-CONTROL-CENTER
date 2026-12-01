@@ -1,0 +1,98 @@
+import { randomUUID } from "node:crypto";
+import type { StepUpProof } from "@/application/security/password-step-up";
+import type { TenantContext } from "@/domain/security/tenant-context";
+import { AtendeLicenseDenied, deny, nativeUuid, parseAtendeMapping, parseAtendePrepare, requireAtendeLicenseAuthority } from "@/domain/billing/atende-native-license";
+import { ATENDE_LICENSE_MAX_APPLY_ATTEMPTS, ATENDE_LICENSE_MAX_RECEIPT_ATTEMPTS } from "@/domain/billing/atende-native-license";
+import type { AtendeLicenseTransportPort } from "@/infrastructure/integration/atendevendeia-license-transport";
+import type { PostgresAtendeLicenseRepository } from "@/infrastructure/billing/postgres-atende-license-repository";
+import type { AtendePaymentReadbackPort } from "@/domain/billing/atende-payment-readback";
+
+/** Native identity and decisions live here. The scoped Asaas port only reads
+ * canonical payment evidence; it never grants a license or mutates money. */
+export class AtendeNativeLicenseService {
+  constructor(private readonly repository: PostgresAtendeLicenseRepository,
+    private readonly payments: AtendePaymentReadbackPort, private readonly transport: AtendeLicenseTransportPort,
+    private readonly clock: () => Date = () => new Date(), private readonly env: NodeJS.ProcessEnv = process.env) {}
+  private authority(context: TenantContext, productId: string, proof?: StepUpProof, write = true): void {
+    requireAtendeLicenseAuthority(context, write, proof, this.clock()); nativeUuid(productId);
+  }
+  async inspect(context: TenantContext, productId: string) {
+    this.authority(context, productId, undefined, false);
+    return { ...(await this.repository.inspect(context, productId)),
+      capabilities: { deliveryEnabled: this.env.FMCC_ATENDEVENDEIA_LICENSE_ENABLED === "true",
+        verificationEnabled: this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED === "true",
+        workerEnabled: this.env.FMCC_ATENDEVENDEIA_LICENSE_WORKER_ENABLED === "true",
+        maxApplyAttempts: ATENDE_LICENSE_MAX_APPLY_ATTEMPTS, maxReceiptAttempts: ATENDE_LICENSE_MAX_RECEIPT_ATTEMPTS } };
+  }
+  async publishMapping(context: TenantContext, proof: StepUpProof, productId: string, input: unknown) {
+    this.authority(context, productId, proof);
+    return this.repository.publishMapping(context, productId, parseAtendeMapping(input));
+  }
+  async prepare(context: TenantContext, proof: StepUpProof, productId: string, input: unknown) {
+    this.authority(context, productId, proof);
+    return this.repository.prepare(context, productId, parseAtendePrepare(input), this.clock());
+  }
+  async verifyAndQueue(context: TenantContext, proof: StepUpProof, productId: string, decisionId: string) {
+    this.authority(context, productId, proof); nativeUuid(decisionId);
+    if (this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED !== "true") deny("payment_readback_disabled", 503);
+    const claim = await this.repository.claimProof(context, productId, decisionId, this.clock());
+    const c = claim.canonical; let outcome = "needs_attention";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      outcome = await Promise.race([this.payments.read({ tenantId: context.tenantId,
+        gatewayAccountId: c.gateway_account_id, provider: "asaas", environment: c.gateway_environment,
+        secretRef: c.gateway_secret_ref }, { paymentId: c.payment_id, invoiceId: c.invoice_id,
+        providerCustomerRef: claim.decision.terms.providerCustomerRef, amountMinor: Number(c.invoice_amount), currency: c.currency }),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("readback_deadline")), 10_000); })]);
+    } catch { outcome = "needs_attention"; } finally { if (timer) clearTimeout(timer); }
+    if (this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED !== "true") outcome = "needs_attention";
+    return this.repository.completeProof(context, claim, outcome, this.clock());
+  }
+  async dispatch(context: TenantContext, proof: StepUpProof, productId: string, commandId: string) {
+    this.authority(context, productId, proof); nativeUuid(commandId);
+    return this.deliver(context, productId, commandId, "apply");
+  }
+  async reconcile(context: TenantContext, proof: StepUpProof, productId: string, commandId: string) {
+    this.authority(context, productId, proof); nativeUuid(commandId);
+    return this.deliver(context, productId, commandId, "receipt");
+  }
+  async retryExact(context: TenantContext, proof: StepUpProof, productId: string, commandId: string) {
+    this.authority(context, productId, proof); nativeUuid(commandId);
+    return this.deliver(context, productId, commandId, "apply", true);
+  }
+  private async deliver(context: TenantContext, productId: string, commandId: string, kind: "apply" | "receipt", retryExact = false) {
+    if (this.env.FMCC_ATENDEVENDEIA_LICENSE_ENABLED !== "true") deny("sender_disabled", 503);
+    let claim;
+    try { claim = await this.repository.claimDelivery(context, productId, commandId, kind, this.clock(), retryExact); }
+    catch (error) {
+      if (kind === "apply" && error instanceof AtendeLicenseDenied)
+        await this.repository.blockBeforeDelivery(context, productId, commandId, error.code);
+      throw error;
+    }
+    let result = null;
+    try {
+      let checks = 0;
+      result = await this.transport.exchange(kind, claim.source, claim.outbox.body, async () => {
+        if (this.env.FMCC_ATENDEVENDEIA_LICENSE_ENABLED !== "true") deny("sender_disabled", 503);
+        await this.repository.revalidateDelivery(context, claim, this.clock(), checks++ > 0);
+      });
+    } catch { /* No error response, timeout or failed post-I/O fence proves absence of commit. */ }
+    return this.repository.finishDelivery(context, claim, result, this.clock());
+  }
+  /** Called exclusively by the dedicated authenticated internal route. The caller
+   * cannot supply a tenant, actor, URL, command body or arbitrary retry policy. */
+  async runWorker() {
+    if (this.env.FMCC_ATENDEVENDEIA_LICENSE_WORKER_ENABLED !== "true" ||
+      this.env.FMCC_ATENDEVENDEIA_LICENSE_ENABLED !== "true") deny("worker_disabled", 503);
+    const tenantId = this.env.FM_COMMAND_PLATFORM_ORGANIZATION_ID;
+    if (!tenantId) deny("worker_unconfigured", 503);
+    const context: TenantContext = { tenantId, userId: "system-atende-license-worker", role: "owner", correlationId: randomUUID() };
+    await this.repository.workerStarted(context);
+    const results: { commandId: string; state: string }[] = [];
+    for (const item of await this.repository.pending(tenantId)) {
+      try { results.push(await this.deliver(context, item.productId, item.id, "apply")); }
+      catch { results.push({ commandId: item.id, state: "blocked" }); }
+    }
+    return { processed: results.length, results };
+  }
+}

@@ -42,6 +42,17 @@ Entrada: current comprovado (branch, SHA, PR, schema, contratos, fonte autoritat
 ## Cadência / avanço
 Executar WPs independentes em paralelo apenas com gates e isolamento de branches. Ao terminar cada WP, registrar estado em docs/governance/FMCC_COMMERCE_EXECUTION_CHECKPOINT.md e AGENTS.md se regras mudarem; avançar para o próximo WP desbloqueado sem solicitar autorização reiterada para codificar/corrigir. Merge pré-autorizado somente com todos gates obrigatórios GREEN comprovados no SHA, revisão e ausência de STOP. Caso contrário Draft, diagnóstico/correção/reteste; se bloqueio externo, seguir outro WP independente. Nenhum merge só porque GitHub apresenta mergeable=true. Credenciais reais, cobrança real, migrations operacionais, produção, publicação pública ou destruição dependem de autorização específica.
 
+## Continuidade AtendeVendeIA nativa — C04, 30/11/2026
+
+A aprovação expressa D1–D4 da ADR-018 autoriza a construção C04 nativa nas
+candidatas coordenadas. Implementação e runbook:
+[FMCC_ATENDEVENDEIA_C04_NATIVE_LICENSE_2026-11-30.md](../architecture/FMCC_ATENDEVENDEIA_C04_NATIVE_LICENSE_2026-11-30.md).
+Reutiliza C01–C03 existentes e acrescenta contrato pago T12, mapping imutável,
+outbox, recibo/reconciliação e painel, com testes SQL e cruzados reais. Seu
+fechamento exige gates dos SHAs finais; não herda a política do Assistant e
+não certifica C05/C06 ou ambiente real. O próximo bloco de construção é C05
+após fechar C04. Cadastros/configurações reais e promoção mantêm gates próprios.
+
 ## Referências operacionais
 
 Continuidade de 30/11/2026: conexão C08 e leitura C07 do novo AtendeVendeIA,
@@ -49,15 +60,6 @@ reconciliando a PR #206 existente. Escopo e aceite em
 [FMCC_ATENDEVENDEIA_C08_READ_V1_2026-11-30.md](../architecture/FMCC_ATENDEVENDEIA_C08_READ_V1_2026-11-30.md);
 estado factual no checkpoint. Os gates de C04/C05/C06 desse SaaS continuam
 dependências específicas, sem equivalência automática com o Assistant antigo.
-
-Entrada de C04 nesta continuidade: diagnóstico executável dos vínculos
-comerciais C01–C03, em
-[FMCC_ATENDEVENDEIA_C04_COMMERCIAL_PREFLIGHT_2026-11-30.md](FMCC_ATENDEVENDEIA_C04_COMMERCIAL_PREFLIGHT_2026-11-30.md).
-O preflight consulta apenas cadastros. A mesma [candidata #236](https://github.com/faabio3131/FM-CONTROL-CENTER/pull/236)
-constrói o [perfil C04 de primeira concessão paga](../architecture/FMCC_ATENDEVENDEIA_C04_FIRST_PAID_GRANT_V1_2026-11-30.md),
-com contraparte Atende #47 e gates cruzados próprios. Não conclui reserva C05,
-lifecycle C06 ou política de adoção de assinaturas existentes. Os estados e
-SHAs certificados permanecem nas PRs/checkpoint; sem promoção operacional presumida.
 
 PRs: https://github.com/faabio3131/FM-CONTROL-CENTER/pull/90 ; /pull/91 ; https://github.com/faabio3131/fm-ai-platform/pull/230 ; https://github.com/faabio3131/-FM-Assistant-Base/pull/1.
 Arquivos do repo: src/infrastructure/db/billing-schema.ts; src/app/dashboard/subscriptions/page.tsx; docs/IRON_D11_OPERATIONAL_PREFLIGHT_2026-10-14.md. Documentos fundacionais do projeto e System Design continuam soberanos em seus escopos. Decisão posterior: Core cognitivo **vertical próprio** por SaaS; não copiar Core do Kordena.
