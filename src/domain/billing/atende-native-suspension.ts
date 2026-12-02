@@ -1,4 +1,4 @@
-import { ATENDE_LICENSE_PROOF_TTL_MS, deny } from "./atende-native-license";
+import { ATENDE_LICENSE_PROOF_TTL_MS, deny, nativeFingerprint } from "./atende-native-license";
 import { fmLocalCivilDate, scheduleVendeDelinquency, type FmApprovedBusinessCalendar } from "./vende-commercial-policy-v1";
 import {
   COMMAND_LICENSE_TRANSITION_SCHEMA, commandLicenseCanonicalJson, licenseExact, licenseHash, licenseId,
@@ -44,6 +44,7 @@ export interface AtendeSuspensionPolicy {
   enabled: boolean;
   approvalReference: string;
   calendarRevision: string;
+  calendarSha256: string;
 }
 
 /** A trusted repository must obtain these fields under canonical scoped locks.
@@ -97,7 +98,8 @@ export function buildAtendeSuspension(
   if (!policy || policy.productCode !== "ATENDEVENDEIA" || policy.action !== "SUSPEND" || !policy.enabled ||
     !sameCommandLicenseScope(policy.scope, snapshot.scope) || policy.licenseId !== input.licenseId ||
     policy.policyId !== input.policyId || policy.version !== input.policyVersion || !reference(policy.approvalReference) ||
-    !calendar || calendar.revision !== policy.calendarRevision)
+    !calendar || calendar.revision !== policy.calendarRevision || !licenseHash(policy.calendarSha256) ||
+    nativeFingerprint(calendar) !== policy.calendarSha256)
     deny("suspension_policy_denied", 403);
   if (snapshot.licenseId !== input.licenseId || snapshot.revision !== input.expectedRevision ||
     snapshot.status !== "ACTIVE" || snapshot.reviewRequired !== null || !licenseHash(snapshot.projectionHash) ||
@@ -122,12 +124,15 @@ export function buildAtendeSuspension(
   const schedule = scheduleVendeDelinquency(invoice.dueDate, calendar);
   if (fmLocalCivilDate(now) < schedule.earliestSuspensionDate || current < snapshot.periodEnd)
     deny("suspension_not_due");
+  // The immutable command uses the observed instant, not a moving dispatch clock.
+  if (fmLocalCivilDate(new Date(observation.observedAt)) < schedule.earliestSuspensionDate ||
+    observation.observedAt < snapshot.periodEnd) deny("suspension_observation_before_due");
   const request: CommandLicenseTransitionRequest = {
     schema_version: COMMAND_LICENSE_TRANSITION_SCHEMA, product_code: "ATENDEVENDEIA",
     command_id: ids.commandId, scope: snapshot.scope, license_id: snapshot.licenseId,
     revision: snapshot.revision + 1, expected_revision: snapshot.revision, expected_projection_sha256: snapshot.projectionHash,
     action: "SUSPEND", plan_binding: snapshot.planBinding, period_start: snapshot.periodStart, period_end: snapshot.periodEnd,
-    effective_at: current, decision_id: ids.decisionId, policy_id: input.policyId, policy_version: input.policyVersion,
+    effective_at: observation.observedAt, decision_id: ids.decisionId, policy_id: input.policyId, policy_version: input.policyVersion,
     approval_reference: input.approvalReference, consent_reference: null,
     financial_reference: {kind: "unpaid_verified", invoice_id: invoice.invoiceId,
       observation_id: observation.observationId, observed_at: observation.observedAt},
