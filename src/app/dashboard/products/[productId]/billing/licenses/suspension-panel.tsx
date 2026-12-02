@@ -72,10 +72,10 @@ export function SuspensionPanel({productId,view,canWrite,locked,onRefresh}:{
   <p>Somente após a cobertura paga, o quinto dia corrido e três dias úteis completos, com calendário FM e leitura autenticada do PSP. Não cria cobrança nem cancela a assinatura.</p>
   {!writable?<p role="status">Operação indisponível: exige autorização FM, configuração explícita e consulta completa.</p>:!operation?
    <form className={styles.reviewForm} onSubmit={review}>
-    <label>Licença<select value={license} required disabled={locked||busy} onChange={e=>{setLicense(e.target.value);setInvoice("");setApproval("");setPolicyId("");setEnabled(false);}}>
+    <label>Licença<select aria-label="Licença" value={license} required disabled={locked||busy} onChange={e=>{setLicense(e.target.value);setInvoice("");setApproval("");setPolicyId("");setEnabled(false);}}>
      <option value="">Selecione</option>{bindings.map(b=><option key={b.id} value={b.id}>{b.local_tenant_id} · revisão {b.last_revision}</option>)}</select></label>
     {binding?<p>Fim da cobertura: {dateLabel(binding.period_end)} · política {binding.policy_id??"não publicada"} · calendário {binding.calendar_revision??"não registrado"}</p>:null}
-    <label>Operação de suspensão<select value={mode} disabled={!eligible} onChange={e=>{setMode(e.target.value as typeof mode);setApproval("");}}>
+    <label>Operação de suspensão<select aria-label="Operação de suspensão" value={mode} disabled={!eligible} onChange={e=>{setMode(e.target.value as typeof mode);setApproval("");}}>
      <option value="policy">Publicar política e calendário</option><option value="due">Registrar vencimento da fatura</option><option value="request">Verificar inadimplência e admitir suspensão</option></select></label>
     {mode==="policy"?<>
      {!binding?.policy_id?<label>Identificador da política<input value={policyId} required onChange={e=>setPolicyId(e.target.value)} maxLength={128} disabled={!eligible}/></label>:null}
@@ -85,7 +85,7 @@ export function SuspensionPanel({productId,view,canWrite,locked,onRefresh}:{
      <label>Feriados aprovados (AAAA-MM-DD, separados por vírgula)<textarea value={holidays} maxLength={4800} onChange={e=>setHolidays(e.target.value)} disabled={!eligible}/></label>
      <label className={styles.check}><input type="checkbox" checked={enabled} onChange={e=>setEnabled(e.target.checked)} disabled={!eligible}/>Autorizar política de suspensão nativa</label>
     </>:<>
-     <label>Fatura pendente<select required value={invoice} disabled={!eligible} onChange={e=>{setInvoice(e.target.value);setDueDate("");}}>
+     <label>Fatura pendente<select aria-label="Fatura pendente" required value={invoice} disabled={!eligible} onChange={e=>{setInvoice(e.target.value);setDueDate("");}}>
       <option value="">Selecione</option>{invoices.map(i=><option key={i.id} value={i.id}>{i.id} · {moneyLabel(i.amountMinor,i.currency)}</option>)}</select></label>
      {due?<p>Vencimento registrado: {due.due_date} · revisão {due.version}</p>:null}
      {mode==="due"?<label>Vencimento civil contratual (Brasil)<input type="date" required value={dueDate} onChange={e=>setDueDate(e.target.value)} disabled={!eligible||!chosen}/></label>:
