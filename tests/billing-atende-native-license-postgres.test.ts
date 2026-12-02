@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AtendeNativeLicenseService } from "../src/application/billing/atende-native-license-service";
+import { ProductBillingAuthorityService } from "../src/application/billing/product-billing-authority-service";
+import { PostgresProductBillingAuthorityRepository } from "../src/infrastructure/billing/postgres-product-billing-authority-repository";
 import { ATENDE_LICENSE_SECRET_REF, ATENDE_LICENSE_SOURCE_TYPE, type AtendePrepareInput } from "../src/domain/billing/atende-native-license";
 import { COMMAND_LICENSE_APPLY_SCHEMA, COMMAND_LICENSE_RECEIPT_RECORD_SCHEMA, commandLicenseSha256,
   parseCommandLicenseApplyBody, type CommandLicenseResult } from "../src/domain/integration/atendevendeia-license-contract";
@@ -80,7 +82,7 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
   afterAll(async () => {
     try {
       for (const table of ["fmcc_audit_event", "fmcc_atende_native_license_outbox", "fmcc_atende_native_license_decision", "fmcc_atende_native_license_binding", "fmcc_atende_native_license_mapping",
-        "fmcc_billing_audit_event", "fmcc_billing_provider_payment", "fmcc_billing_invoice", "fmcc_billing_subscription", "fmcc_billing_customer_binding",
+        "fmcc_billing_audit_event", "fmcc_billing_command_request", "fmcc_billing_provider_payment", "fmcc_billing_invoice", "fmcc_billing_subscription", "fmcc_billing_customer_binding",
         "fmcc_billing_customer", "fmcc_billing_product_plan", "fmcc_billing_product_route", "fmcc_billing_gateway_account", "fmcc_source_definition", "fmcc_product_definition"])
         await pool.query(`DELETE FROM ${table} WHERE tenant_id IN ($1,$2)`, [tenant, foreignTenant]);
     } finally { delete process.env.FM_COMMAND_PLATFORM_ORGANIZATION_ID; await pool.end(); }
@@ -401,6 +403,37 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
     const frozen=await outbox(q.commandId!);expect(JSON.parse(frozen.body)).toMatchObject({schema_version:"atendevendeia.command.license.renew.v1",revision:2,expected_revision:1,period_end:end});
     expect(await svc.dispatch(context,lateProof,productId,q.commandId!)).toMatchObject({state:"delivered",reviewRequired:null});
     expect((await pool.query("SELECT last_revision FROM fmcc_atende_native_license_binding WHERE id=$1",[frozen.license_id])).rows[0].last_revision).toBe(2);
+  });
+  it("C06 canonical renewal preparation issues exactly one local invoice on the existing subscription", async () => {
+    const f=await fixture(), first=await queued(f);
+    await service().dispatch(context,proof,productId,first.commandId);
+    const billing=new ProductBillingAuthorityService(new PostgresProductBillingAuthorityRepository());
+    const input={externalTenantId:f.localTenantId,planCode:"PRO_R1",idempotencyKey:randomUUID(),renewal:{
+      expectedRevision:1,periodStart:"2027-01-01T00:00:00.000Z",periodEnd:"2027-02-01T00:00:00.000Z",approvalReference:"contract:c06-renewal-fixture"}};
+    const previous=process.env.FMCC_ATENDEVENDEIA_RENEWAL_INVOICE_ENABLED;
+    try {
+      delete process.env.FMCC_ATENDEVENDEIA_RENEWAL_INVOICE_ENABLED;
+      await expect(billing.prepareSubscriptionInvoice(context,productId,input)).rejects.toThrow("renewal_invoice_not_authorized");
+      process.env.FMCC_ATENDEVENDEIA_RENEWAL_INVOICE_ENABLED="true";
+      const results=await Promise.all([billing.prepareSubscriptionInvoice(context,productId,input),billing.prepareSubscriptionInvoice(context,productId,input)]);
+      expect(results[0].invoiceId).toBe(results[1].invoiceId);
+      expect(results.map(x=>x.idempotentReplay).sort()).toEqual([false,true]);
+      expect(results[0]).toMatchObject({subscriptionId:f.subscriptionId,amountMinor:14990,invoiceStatus:"pending"});
+      await expect(billing.prepareSubscriptionInvoice(context,productId,{...input,idempotencyKey:randomUUID()})).rejects.toThrow("renewal_invoice_exists");
+      await expect(billing.prepareSubscriptionInvoice(context,productId,{...input,renewal:{...input.renewal,periodEnd:"2027-03-01T00:00:00.000Z"}})).rejects.toThrow("idempotency_conflict");
+      const invoice=results[0].invoiceId;
+      expect((await pool.query("SELECT period_end,subscription_id,status FROM fmcc_billing_invoice WHERE tenant_id=$1 AND id=$2",[tenant,invoice])).rows[0]).toMatchObject({period_end:new Date(input.renewal.periodEnd),subscription_id:f.subscriptionId,status:"pending"});
+      expect((await pool.query("SELECT count(*)::int n FROM fmcc_billing_subscription WHERE tenant_id=$1 AND customer_id=$2",[tenant,f.customerId])).rows[0].n).toBe(1);
+      expect((await pool.query("SELECT count(*)::int n FROM fmcc_billing_provider_payment WHERE tenant_id=$1 AND invoice_id=$2",[tenant,invoice])).rows[0].n).toBe(0);
+      expect((await pool.query("SELECT count(*)::int n FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND invoice_id=$2",[tenant,invoice])).rows[0].n).toBe(0);
+      // Synthetic payment evidence only: never invoke a payment gateway.
+      await pool.query("UPDATE fmcc_billing_invoice SET status='paid' WHERE tenant_id=$1 AND id=$2",[tenant,invoice]);
+      await pool.query("INSERT INTO fmcc_billing_provider_payment(tenant_id,invoice_id,gateway_account_id,external_payment_id,status) VALUES($1,$2,$3,$4,'received')",[tenant,invoice,gatewayId,"pay_"+randomUUID()]);
+      const late=new Date("2027-01-02T00:00:00.000Z"),lateProof={...proof,verifiedAt:late},svc=service(delivering,paid,()=>late);
+      const d=await svc.prepare(context,lateProof,productId,{...terms({...f,invoiceId:invoice}),periodStart:input.renewal.periodStart,periodEnd:input.renewal.periodEnd,lifecycleOperation:"RENEW"});
+      const q=await svc.verifyAndQueue(context,lateProof,productId,d.id);
+      expect(await svc.dispatch(context,lateProof,productId,q.commandId!)).toMatchObject({state:"delivered",reviewRequired:null});
+    } finally {if(previous===undefined)delete process.env.FMCC_ATENDEVENDEIA_RENEWAL_INVOICE_ENABLED;else process.env.FMCC_ATENDEVENDEIA_RENEWAL_INVOICE_ENABLED=previous;}
   });
   it("kills dispatch and preflight after source revocation, fresh-proof expiry or disabled flags", async () => {
     const f = await fixture(), q = await queued(f);

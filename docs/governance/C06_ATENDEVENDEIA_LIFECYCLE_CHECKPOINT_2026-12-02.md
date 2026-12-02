@@ -17,3 +17,5 @@ O worker nativo existente agora seleciona, em lote limitado, entregas desconheci
 ## Fatura de renovação canônica
 
 O endpoint de preparação existente aceita termos explícitos de renovação, sob autoridade FM + step-up e opt-in `FMCC_ATENDEVENDEIA_RENEWAL_INVOICE_ENABLED`. O repositório de billing usa a mesma assinatura ativa e o mesmo catálogo, valida o recibo predecessor, período contíguo e ausência de fatura/comando concorrente; idempotência inclui os termos. Cria apenas a fatura local pendente, nunca pagamento, cobrança ou licença. Sem geração automática de mês, alteração de preço, prorrata ou troca de assinatura. Ainda requer testes PostgreSQL de ponta a ponta, interface de preparação e qualificação do caminho de gateway; nenhuma flag ativada.
+
+Adicionado teste PostgreSQL para preparação canônica de fatura, concorrência, replay, opt-in, ausência de cobrança automática e entrega após liquidação sintética. Também preservado discriminante de renovação na leitura administrativa. O teste foi publicado, não certificado até CI exata. A interface ainda não possui a ação específica de criação da fatura de renovação.

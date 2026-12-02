@@ -103,6 +103,7 @@ export function readAtendeLicenseView(value: unknown, observedAt?: number): Aten
           periodStart: date(t.periodStart), periodEnd: date(t.periodEnd), providerCustomerRef: string(t.providerCustomerRef), sourceRef: string(t.sourceRef),
           expectedProjectionSha256: nullableString(t.expectedProjectionSha256),
           adoptionReference: adoption ? { adoption_id: string(adoption.adoption_id), version: integer(adoption.version) } : null,
+          ...(t.lifecycleOperation === undefined ? {} : t.lifecycleOperation === "RENEW" ? { lifecycleOperation: "RENEW" as const } : invalid()),
           expectedRevision: integer(t.expectedRevision), projectionStart: date(t.projectionStart), projectionEnd: date(t.projectionEnd) } };
     }),
     commands: rows(v.commands, c => {
