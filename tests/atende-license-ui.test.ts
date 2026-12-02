@@ -23,6 +23,26 @@ describe("Atende C04: display and action boundaries", () => {
     expect(readAtendeLicenseView(input, uiNow)).toEqual(licenseUiFixture());
     expect(JSON.stringify(readAtendeLicenseView(input))).not.toContain("do-not-serialize");
   });
+  it("preserves the optional suspension capability and fails closed without explicit authority", () => {
+    const legacy = licenseUiFixture();
+    const command = { ...uiCommand(), lifecycleAction: "SUSPEND" as const, effectiveAt: legacy.asOf };
+    const normalized = readAtendeLicenseView(legacy, uiNow);
+    expect(normalized.capabilities).not.toHaveProperty("suspensionEnabled");
+    expect(commandActions(normalized, command, true, uiNow)).toEqual([]);
+
+    const disabled = { ...legacy, capabilities: { ...legacy.capabilities, suspensionEnabled: false } };
+    expect(readAtendeLicenseView(disabled, uiNow).capabilities.suspensionEnabled).toBe(false);
+    expect(commandActions(readAtendeLicenseView(disabled, uiNow), command, true, uiNow)).toEqual([]);
+
+    const enabled = { ...legacy, capabilities: { ...legacy.capabilities, suspensionEnabled: true } };
+    expect(() => readAtendeLicenseView(enabled, uiNow)).toThrow("license_view_unavailable");
+    expect(() => readAtendeLicenseView({ ...legacy, capabilities: { ...legacy.capabilities, suspensionEnabled: "true" } })).toThrow("license_view_unavailable");
+    const complete = readAtendeLicenseView({ ...enabled, suspension: { bindings: [], due: [], decisions: [], truncated: false } }, uiNow);
+    expect(complete.capabilities.suspensionEnabled).toBe(true);
+    expect(commandActions(complete, command, true, uiNow)).toEqual(["dispatch"]);
+    expect(commandActions(complete, command, true, uiNow + 300_001)).toEqual([]);
+    expect(commandActions(complete, { ...command, state: "unknown", apply_attempts: 1 }, true, uiNow)).toEqual(["reconcile"]);
+  });
   it("rejects unavailable or malformed canonical data rather than authorizing an empty view", () => {
     expect(() => readAtendeLicenseView({})).toThrow();
     expect(() => readAtendeLicenseView({ ...licenseUiFixture(), capabilities: { deliveryEnabled: "true" } })).toThrow();
