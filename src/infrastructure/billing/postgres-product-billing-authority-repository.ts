@@ -613,7 +613,7 @@ export class PostgresProductBillingAuthorityRepository implements ProductBilling
         const unresolved=await tx.execute(sql`SELECT 1 FROM fmcc_atende_native_license_decision d
           LEFT JOIN fmcc_atende_native_license_outbox o ON o.tenant_id=d.tenant_id AND o.id=d.command_id
           WHERE d.tenant_id=${input.tenantId} AND d.license_id=${b.id} AND
-          (o.id IS NULL OR o.state<>'delivered' OR o.review_required IS NOT NULL) AND NOT (d.operation_kind='SUSPEND' AND d.proof_state='needs_attention' AND o.id IS NULL) LIMIT 1`);
+          (o.id IS NULL OR o.state<>'delivered' OR o.review_required IS NOT NULL) AND NOT (d.operation_kind='SUSPEND' AND (d.proof_state='superseded' OR (d.proof_state='needs_attention' AND o.id IS NULL))) LIMIT 1`);
         if(unresolved.rows.length)throw new Error("billing.atende_renewal_prior_command_unresolved");
         const conflicting=await tx.execute(sql`SELECT 1 FROM fmcc_billing_invoice WHERE tenant_id=${input.tenantId}
           AND subscription_id=${live.id} AND (status='pending' OR period_end>${t.periodStart}::timestamptz) LIMIT 1`);

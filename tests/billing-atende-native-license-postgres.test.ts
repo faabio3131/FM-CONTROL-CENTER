@@ -571,10 +571,20 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
     const command=await outbox(q.commandId!);expect(command.invoice_id).toBe(next.invoiceId);
     expect(parseCommandLicenseMutationBody(Buffer.from(command.body))).toMatchObject({action:"SUSPEND",revision:2,financial_reference:{kind:"unpaid_verified",invoice_id:next.invoiceId}});
     expect((await pool.query("SELECT lifecycle_status FROM fmcc_atende_native_license_binding WHERE id=$1",[b.id])).rows[0].lifecycle_status).toBe("ACTIVE");
-    expect(await svc.dispatch(context,auth(),productId,q.commandId!)).toMatchObject({state:"delivered",reviewRequired:null});
+    current=new Date(current.getTime()+6*60_000);
+    await expect(svc.dispatch(context,auth(),productId,q.commandId!)).rejects.toThrow("suspension_financial_evidence_denied");
+    const retirement={decisionId:q.decisionId,licenseId:b.id,approvalReference:"approval:retire-stale"};
+    expect(await svc.retireSuspension(context,auth(),productId,retirement)).toMatchObject({state:"superseded"});
+    expect(await svc.retireSuspension(context,auth(),productId,retirement)).toMatchObject({state:"superseded"});
+    expect((await outbox(q.commandId!)).state).toBe("superseded");
+    await expect(pool.query("UPDATE fmcc_atende_native_license_outbox SET state='pending' WHERE id=$1",[q.commandId])).rejects.toThrow("retirement_immutable");
+    const replacement=await svc.requestSuspension(context,auth(),productId,{...input,operationId:randomUUID()});
+    expect(replacement.commandId).not.toBe(q.commandId);expect(replacement.state).toBe("pending");
+    expect(await svc.dispatch(context,auth(),productId,replacement.commandId!)).toMatchObject({state:"delivered",reviewRequired:null});
+    await expect(svc.retireSuspension(context,auth(),productId,{...retirement,decisionId:replacement.decisionId})).rejects.toThrow("suspension_reconciliation_required");
     expect((await pool.query("SELECT status FROM fmcc_billing_subscription WHERE id=$1",[f.subscriptionId])).rows[0].status).toBe("past_due");
     expect((await pool.query("SELECT lifecycle_status,last_revision FROM fmcc_atende_native_license_binding WHERE id=$1",[b.id])).rows[0]).toEqual({lifecycle_status:"PAST_DUE",last_revision:2});
-    expect(await svc.reconcile(context,auth(),productId,q.commandId!)).toMatchObject({state:"delivered",reviewRequired:null});
+    expect(await svc.reconcile(context,auth(),productId,replacement.commandId!)).toMatchObject({state:"delivered",reviewRequired:null});
   });
   it("C06 schedules a contractual cancellation without a fake invoice and confirms it only on receipt",async()=>{
     const f=await fixture(),initial=await queued(f);await service().dispatch(context,proof,productId,initial.commandId);

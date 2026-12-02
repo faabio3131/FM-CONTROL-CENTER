@@ -50,13 +50,14 @@ export const atendeNativeLicenseDecisions = pgTable("fmcc_atende_native_license_
   actorId: text("actor_id").notNull(), createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, t => [
   uniqueIndex("fmcc_atende_native_decision_scope_uq").on(t.tenantId, t.productId, t.id),
-  uniqueIndex("fmcc_atende_native_decision_invoice_uq").on(t.tenantId, t.invoiceId,t.operationKind),
+  uniqueIndex("fmcc_atende_native_decision_invoice_uq").on(t.tenantId, t.invoiceId,t.operationKind).where(sql`${t.proofState}<>'superseded'`),
   uniqueIndex("fmcc_atende_native_decision_operation_uq").on(t.tenantId, t.operationId),
   uniqueIndex("fmcc_atende_native_decision_command_uq").on(t.tenantId, t.commandId),
   foreignKey({ name: "fmcc_atende_native_decision_license_fk", columns: [t.tenantId, t.productId, t.licenseId], foreignColumns: [atendeNativeLicenseBindings.tenantId, atendeNativeLicenseBindings.productId, atendeNativeLicenseBindings.id] }),
   foreignKey({ name: "fmcc_atende_native_decision_invoice_fk", columns: [t.tenantId, t.invoiceId], foreignColumns: [billingInvoices.tenantId, billingInvoices.id] }),
   check("fmcc_atende_native_decision_kind_ck", sql`(${t.operationKind} in ('GRANT','SUSPEND') AND ${t.invoiceId} IS NOT NULL) OR (${t.operationKind}='CANCEL' AND ${t.invoiceId} IS NULL)`),
-  check("fmcc_atende_native_decision_state_ck", sql`${t.proofState} in ('prepared','checking','verified','needs_attention')`),
+  check("fmcc_atende_native_decision_retired_ck",sql`${t.proofState}<>'superseded' OR (${t.operationKind}='SUSPEND' AND ${t.proofClaim} IS NULL)`),
+  check("fmcc_atende_native_decision_state_ck", sql`${t.proofState} in ('prepared','checking','verified','needs_attention','superseded')`),
 ]);
 export const atendeNativeLicenseOutbox = pgTable("fmcc_atende_native_license_outbox", {
   id: uuid("id").primaryKey(), tenantId: text("tenant_id").notNull(), productId: uuid("product_id").notNull(),
@@ -72,12 +73,13 @@ export const atendeNativeLicenseOutbox = pgTable("fmcc_atende_native_license_out
   lastError: text("last_error"), createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   deliveredAt: timestamp("delivered_at", { withTimezone: true }),
 }, t => [
-  uniqueIndex("fmcc_atende_native_outbox_invoice_uq").on(t.tenantId, t.invoiceId,t.operationKind),
-  uniqueIndex("fmcc_atende_native_outbox_revision_uq").on(t.tenantId, t.licenseId, t.revision),
+  uniqueIndex("fmcc_atende_native_outbox_invoice_uq").on(t.tenantId, t.invoiceId,t.operationKind).where(sql`${t.state}<>'superseded'`),
+  uniqueIndex("fmcc_atende_native_outbox_revision_uq").on(t.tenantId, t.licenseId, t.revision).where(sql`${t.state}<>'superseded'`),
   foreignKey({ name: "fmcc_atende_native_outbox_decision_fk", columns: [t.tenantId, t.productId, t.decisionId], foreignColumns: [atendeNativeLicenseDecisions.tenantId, atendeNativeLicenseDecisions.productId, atendeNativeLicenseDecisions.id] }),
   index("fmcc_atende_native_outbox_claim_idx").on(t.tenantId, t.state, t.createdAt),
   check("fmcc_atende_native_outbox_kind_ck", sql`(${t.operationKind} in ('GRANT','SUSPEND') AND ${t.invoiceId} IS NOT NULL) OR (${t.operationKind}='CANCEL' AND ${t.invoiceId} IS NULL)`),
-  check("fmcc_atende_native_outbox_state_ck", sql`${t.state} in ('pending','processing','unknown','delivered','blocked')`),
+  check("fmcc_atende_native_outbox_retired_ck",sql`${t.state}<>'superseded' OR (${t.operationKind}='SUSPEND' AND ${t.attempts}=0 AND ${t.receipt} IS NULL AND ${t.claimToken} IS NULL AND ${t.leaseUntil} IS NULL)`),
+  check("fmcc_atende_native_outbox_state_ck", sql`${t.state} in ('pending','processing','unknown','delivered','blocked','superseded')`),
   check("fmcc_atende_native_outbox_revision_ck", sql`${t.revision}>0 AND ${t.attempts}=${t.applyAttempts}+${t.readbackAttempts} AND ${t.applyAttempts}>=0 AND ${t.applyAttempts}<=3 AND ${t.readbackAttempts}>=0 AND ${t.readbackAttempts}<=12`),
 ]);
 

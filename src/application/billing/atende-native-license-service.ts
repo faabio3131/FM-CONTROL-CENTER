@@ -6,7 +6,7 @@ import { ATENDE_LICENSE_MAX_APPLY_ATTEMPTS, ATENDE_LICENSE_MAX_RECEIPT_ATTEMPTS 
 import type { AtendeLicenseTransportPort } from "@/infrastructure/integration/atendevendeia-license-transport";
 import type { PostgresAtendeLicenseRepository } from "@/infrastructure/billing/postgres-atende-license-repository";
 import type { AtendePaymentReadbackPort } from "@/domain/billing/atende-payment-readback";
-import { parseAtendeSuspendPolicy, parseAtendeSuspendDue, parseAtendeSuspension } from "@/domain/billing/atende-native-suspension";
+import { parseAtendeSuspendPolicy, parseAtendeSuspendDue, parseAtendeSuspension, parseAtendeRetireSuspension } from "@/domain/billing/atende-native-suspension";
 import { parseAtendeCancellation, parseAtendeCancellationPolicy } from "@/domain/billing/atende-native-lifecycle";
 import { COMMAND_LICENSE_TRANSITION_SCHEMA } from "@/domain/integration/atendevendeia-license-contract";
 
@@ -46,6 +46,11 @@ export class AtendeNativeLicenseService {
     this.authority(context,productId,proof);
     if(this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED!=="true")deny("suspension_disabled",503);
     return this.repository.publishSuspendDue(context,productId,parseAtendeSuspendDue(input));
+  }
+  async retireSuspension(context:TenantContext,proof:StepUpProof,productId:string,input:unknown) {
+    this.authority(context,productId,proof);
+    if(this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED!=="true")deny("suspension_disabled",503);
+    return this.repository.retireUnsentSuspension(context,productId,parseAtendeRetireSuspension(input),this.clock());
   }
   async requestSuspension(context:TenantContext,proof:StepUpProof,productId:string,input:unknown) {
     this.authority(context,productId,proof);

@@ -12,7 +12,7 @@ import {
   type CommandLicensePlanCode,
 } from "@/domain/integration/atendevendeia-license-contract";
 import type { TenantContext } from "@/domain/security/tenant-context";
-import { buildAtendeSuspension, type AtendeSuspensionInput, type AtendeSuspensionInvoice, type AtendeSuspensionObservation, type AtendeSuspensionPolicy, type AtendeSuspendDueInput, type AtendeSuspendPolicyInput } from "@/domain/billing/atende-native-suspension";
+import { buildAtendeSuspension, type AtendeSuspensionInput, type AtendeSuspensionInvoice, type AtendeSuspensionObservation, type AtendeSuspensionPolicy, type AtendeSuspendDueInput, type AtendeSuspendPolicyInput, type AtendeRetireSuspensionInput } from "@/domain/billing/atende-native-suspension";
 import { fmLocalCivilDate, scheduleVendeDelinquency, type FmApprovedBusinessCalendar } from "@/domain/billing/vende-commercial-policy-v1";
 import { buildAtendeCancellation, type AtendeCancellationInput, type AtendeCancellationPolicy, type AtendeCancellationPolicyInput } from "@/domain/billing/atende-native-lifecycle";
 
@@ -326,7 +326,7 @@ export class PostgresAtendeLicenseRepository {
         predecessor.receipt?.projection_sha256!==b.projection_sha256)deny("cancellation_predecessor_invalid");
       const unresolved=await tx.query(`SELECT 1 FROM fmcc_atende_native_license_decision d
         LEFT JOIN fmcc_atende_native_license_outbox o ON o.tenant_id=d.tenant_id AND o.id=d.command_id
-        WHERE d.tenant_id=$1 AND d.license_id=$2 AND (o.id IS NULL OR o.state<>'delivered' OR o.review_required IS NOT NULL) AND NOT (d.operation_kind='SUSPEND' AND d.proof_state='needs_attention' AND o.id IS NULL) LIMIT 1`,[context.tenantId,b.id]);
+        WHERE d.tenant_id=$1 AND d.license_id=$2 AND (o.id IS NULL OR o.state<>'delivered' OR o.review_required IS NOT NULL) AND NOT (d.operation_kind='SUSPEND' AND (d.proof_state='superseded' OR (d.proof_state='needs_attention' AND o.id IS NULL))) LIMIT 1`,[context.tenantId,b.id]);
       if(unresolved.rowCount)deny("prior_command_unresolved");
       const ids={decisionId:randomUUID(),commandId:randomUUID()};
       const request=buildAtendeCancellation(input,policy,snapshot,ids);
@@ -416,13 +416,14 @@ export class PostgresAtendeLicenseRepository {
         if(d.operation_kind!=="SUSPEND"||d.product_id!==productId||d.input_hash!==hash)deny("operation_conflict");
         const out=(await tx.query<AtendeOutboxRow>("SELECT * FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND id=$2 FOR UPDATE",[context.tenantId,d.command_id])).rows[0];
         if(out)return {result:{decisionId:d.id,commandId:out.id,state:out.state}};
+        if(d.proof_state==="superseded")return {result:{decisionId:d.id,commandId:null,state:"superseded"}};
         if(d.proof_state==="checking"&&d.proof_claimed_at&&now.getTime()-d.proof_claimed_at.getTime()<ATENDE_LICENSE_LEASE_MS)deny("proof_in_progress");
       }
       const s=await this.suspensionContext(tx,context,productId,input,now);
       const conflict=await tx.query(`SELECT 1 FROM fmcc_atende_native_license_decision d LEFT JOIN fmcc_atende_native_license_outbox o
         ON o.tenant_id=d.tenant_id AND o.id=d.command_id WHERE d.tenant_id=$1 AND d.license_id=$2 AND d.operation_id<>$3
         AND (o.id IS NULL OR o.state<>'delivered' OR o.review_required IS NOT NULL)
-        AND NOT (d.operation_kind='SUSPEND' AND d.proof_state='needs_attention' AND o.id IS NULL) LIMIT 1`,
+        AND NOT (d.operation_kind='SUSPEND' AND (d.proof_state='superseded' OR (d.proof_state='needs_attention' AND o.id IS NULL))) LIMIT 1`,
         [context.tenantId,s.b.id,input.operationId]);
       if(conflict.rowCount)deny("prior_command_unresolved");
       const claim=randomUUID();
@@ -437,6 +438,33 @@ export class PostgresAtendeLicenseRepository {
         [context.tenantId,productId,d.id,claim,now,s.hash]);
       await this.audit(tx,context,"suspension_readback_started",d.id);
       return {claim:{claim,decision:d,canonical:s.c,dueDate:s.invoice.dueDate,snapshotHash:s.hash}};
+    });
+  }
+  /** Only an operation for which no apply was ever claimed may be retired.
+   * The old immutable bytes, approval and audit remain available permanently.
+   * An attempted/unknown delivery requires receipt reconciliation, not replacement. */
+  async retireUnsentSuspension(context:TenantContext,productId:string,input:AtendeRetireSuspensionInput,now:Date):Promise<AtendeSuspendAdmission>{
+    return this.tx(async tx=>{
+      await this.lock(tx,context.tenantId,productId);
+      const d=await this.decision(tx,context.tenantId,productId,input.decisionId);
+      if(d.operation_kind!=="SUSPEND"||d.license_id!==input.licenseId)deny("suspension_retirement_denied");
+      const b=await this.binding(tx,context.tenantId,productId,input.licenseId);
+      await this.cancellationScope(tx,b,false);
+      const o=(await tx.query<AtendeOutboxRow>("SELECT * FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND product_id=$2 AND decision_id=$3 FOR UPDATE",[context.tenantId,productId,d.id])).rows[0];
+      if(d.proof_state==="superseded")return {decisionId:d.id,commandId:o?.id??null,state:"superseded"};
+      if(d.proof_state==="checking"&&d.proof_claimed_at&&now.getTime()-d.proof_claimed_at.getTime()<ATENDE_LICENSE_LEASE_MS)deny("proof_in_progress");
+      if(o&&(!["pending","blocked"].includes(o.state)||o.attempts!==0||o.receipt!==null||o.claim_token!==null||o.lease_until!==null))
+        deny("suspension_reconciliation_required");
+      if(o){
+        const changed=await tx.query("UPDATE fmcc_atende_native_license_outbox SET state='superseded',last_error='superseded_before_io' WHERE tenant_id=$1 AND product_id=$2 AND id=$3 AND state IN ('pending','blocked') AND attempts=0 AND receipt IS NULL AND claim_token IS NULL AND lease_until IS NULL",[context.tenantId,productId,o.id]);
+        if(changed.rowCount!==1)deny("suspension_reconciliation_required");
+      }
+      await tx.query("UPDATE fmcc_atende_native_license_decision SET proof_state='superseded',proof_claim=NULL WHERE tenant_id=$1 AND product_id=$2 AND id=$3",[context.tenantId,productId,d.id]);
+      await tx.query(`INSERT INTO fmcc_audit_event(id,tenant_id,actor_id,actor_type,action,resource_type,resource_id,result,correlation_id,metadata,occurred_at)
+        VALUES($1,$2,$3,'user','atende.license.suspension_retired_before_io','atende_license_decision',$4,'success',$5,$6,$7)`,
+        [randomUUID(),context.tenantId,context.userId,d.id,context.correlationId,{productId,invoiceId:d.invoice_id,
+          approvalReference:input.approvalReference,commandId:o?.id??null},now]);
+      return {decisionId:d.id,commandId:o?.id??null,state:"superseded"};
     });
   }
   private suspensionObservation(invoice:AtendeSuspensionInvoice,id:string,at:string):AtendeSuspensionObservation {
@@ -552,7 +580,7 @@ export class PostgresAtendeLicenseRepository {
         input.expectedProjectionSha256 !== null)) deny("same_plan_active_extension_required");
       const unresolved = await tx.query(`SELECT 1 FROM fmcc_atende_native_license_decision d
         LEFT JOIN fmcc_atende_native_license_outbox o ON o.tenant_id=d.tenant_id AND o.id=d.command_id
-        WHERE d.tenant_id=$1 AND d.license_id=$2 AND (o.id IS NULL OR o.state<>'delivered' OR o.review_required IS NOT NULL) AND NOT (d.operation_kind='SUSPEND' AND d.proof_state='needs_attention' AND o.id IS NULL) LIMIT 1`, [context.tenantId, binding.id]);
+        WHERE d.tenant_id=$1 AND d.license_id=$2 AND (o.id IS NULL OR o.state<>'delivered' OR o.review_required IS NOT NULL) AND NOT (d.operation_kind='SUSPEND' AND (d.proof_state='superseded' OR (d.proof_state='needs_attention' AND o.id IS NULL))) LIMIT 1`, [context.tenantId, binding.id]);
       if (unresolved.rowCount) deny("prior_command_unresolved");
       if(input.lifecycleOperation==="RENEW"){
         if(c.subscription_status!=="active"||!c.invoice_period_end||c.invoice_period_end.toISOString()!==input.periodEnd)deny("renewal_terms_invalid");
@@ -940,7 +968,7 @@ export class PostgresAtendeLicenseRepository {
         truncated: { plans: plans.length > 100, invoices: invoices.length > 100, sources: rawSources.length > 100 } };
       const deliveryTotals = { pending: 0, processing: 0, unknown: 0, delivered: 0, blocked: 0 };
       const totals = (await client.query<{ state: string; total: string }>(`SELECT state,count(*)::text AS total
-        FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND product_id=$2 GROUP BY state`, [context.tenantId, productId])).rows;
+        FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND product_id=$2 AND state<>'superseded' GROUP BY state`, [context.tenantId, productId])).rows;
       for (const row of totals) {
         const total = Number(row.total);
         if (!Object.hasOwn(deliveryTotals, row.state) || !Number.isSafeInteger(total) || total < 0) deny("outbox_integrity_invalid", 503);

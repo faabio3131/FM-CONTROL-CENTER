@@ -212,7 +212,7 @@ export function licenseOrigin(value: string): string | null {
   } catch { return null; }
 }
 export const deliveryLabels: Record<string, string> = { pending: "Aguardando entrega", processing: "Em processamento",
-  unknown: "Resultado incerto", delivered: "Entrega registrada", blocked: "Entrega bloqueada" };
+  unknown: "Resultado incerto", delivered: "Entrega registrada", blocked: "Entrega bloqueada", superseded:"Retirada antes da entrega" };
 export const proofLabels: Record<string, string> = { prepared: "Termos preparados", checking: "Verificação em andamento",
   verified: "Pagamento verificado", needs_attention: "Pagamento requer atenção" };
 export const proofOutcomeLabels: Record<string, string> = { settled_verified: "Liquidação verificada", unpaid_verified: "Pagamento não liquidado",

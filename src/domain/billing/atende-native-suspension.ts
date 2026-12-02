@@ -172,3 +172,10 @@ export function parseAtendeSuspendDue(value: unknown): AtendeSuspendDueInput {
     deny("suspension_due_invalid",400);
   return value as unknown as AtendeSuspendDueInput;
 }
+
+export interface AtendeRetireSuspensionInput { decisionId:string; licenseId:string; approvalReference:string }
+export function parseAtendeRetireSuspension(value:unknown):AtendeRetireSuspensionInput {
+  if(!licenseObject(value)||!licenseExact(value,["decisionId","licenseId","approvalReference"])||
+    !licenseUuid(value.decisionId)||!licenseUuid(value.licenseId)||!reference(value.approvalReference))deny("suspension_retirement_invalid",400);
+  return value as unknown as AtendeRetireSuspensionInput;
+}

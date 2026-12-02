@@ -1,10 +1,10 @@
 "use client";
 import {useRef,useState,type FormEvent} from "react";
-import type {AtendeSuspendPolicyInput,AtendeSuspendDueInput,AtendeSuspensionInput} from "@/domain/billing/atende-native-suspension";
+import type {AtendeSuspendPolicyInput,AtendeSuspendDueInput,AtendeSuspensionInput,AtendeRetireSuspensionInput} from "@/domain/billing/atende-native-suspension";
 import {dateLabel,deliveryLabels,moneyLabel,type AtendeLicenseView} from "./license-view";
 import styles from "./licenses.module.css";
 type Action={action:"publish_suspend_policy";input:AtendeSuspendPolicyInput}|
- {action:"publish_suspend_due";input:AtendeSuspendDueInput}|{action:"request_suspension";input:AtendeSuspensionInput};
+ {action:"publish_suspend_due";input:AtendeSuspendDueInput}|{action:"request_suspension";input:AtendeSuspensionInput}|{action:"retire_suspension";input:AtendeRetireSuspensionInput};
 export function SuspensionPanel({productId,view,canWrite,locked,onRefresh}:{
  productId:string;view:AtendeLicenseView;canWrite:boolean;locked:boolean;onRefresh:()=>Promise<void>;
 }){
@@ -13,6 +13,7 @@ export function SuspensionPanel({productId,view,canWrite,locked,onRefresh}:{
  [validThrough,setValidThrough]=useState(""),[holidays,setHolidays]=useState(""),[enabled,setEnabled]=useState(false),
  [dueDate,setDueDate]=useState(""),[approval,setApproval]=useState(""),[operation,setOperation]=useState<Action|null>(null),
  [password,setPassword]=useState(""),[busy,setBusy]=useState(false),[uncertain,setUncertain]=useState(false),
+ [retirementApproval,setRetirementApproval]=useState(""),
  [feedback,setFeedback]=useState<{error:boolean;message:string}|null>(null);
  const inFlight=useRef(false), data=view.suspension;
  const writable=!!(canWrite&&view.capabilities.suspensionEnabled&&data&&!data.truncated&&!view.options.truncated.invoices);
@@ -30,7 +31,7 @@ export function SuspensionPanel({productId,view,canWrite,locked,onRefresh}:{
   else if(mode==="due"&&chosen)setOperation({action:"publish_suspend_due",input:{licenseId:binding.id,invoiceId:chosen.id,
     expectedVersion:due?.version??0,dueDate,approvalReference:approval}});
   else if(mode==="request"&&chosen&&due&&binding.enabled&&binding.version&&view.capabilities.verificationEnabled){
-    const existing=data?.decisions.find(d=>d.terms.licenseId===license&&d.terms.invoiceId===invoice);
+    const existing=data?.decisions.find(d=>d.terms.licenseId===license&&d.terms.invoiceId===invoice&&d.proof_state!=="superseded");
     setOperation({action:"request_suspension",input:existing?.terms??{operationId:crypto.randomUUID(),licenseId:license,invoiceId:invoice,
       expectedRevision:binding.last_revision,policyId:policy,policyVersion:binding.version,approvalReference:approval}});
   }
@@ -51,10 +52,13 @@ export function SuspensionPanel({productId,view,canWrite,locked,onRefresh}:{
    }else if(operation.action==="publish_suspend_due"){
     if(r.invoice_id!==operation.input.invoiceId||r.version!==operation.input.expectedVersion+1||r.due_date!==operation.input.dueDate)throw Error("not_confirmed");
     setFeedback({error:false,message:"Vencimento contratual registrado; nenhum pagamento foi alterado."});
+   }else if(operation.action==="retire_suspension"){
+    if(r.decisionId!==operation.input.decisionId||r.state!=="superseded")throw Error("not_confirmed");
+    setFeedback({error:false,message:"Operação retirada antes da entrega. Uma nova suspensão exige prova atual e nova decisão."});setRetirementApproval("");
    }else{
     if(typeof r.decisionId!=="string"||typeof r.state!=="string")throw Error("not_confirmed");
     if(r.state==="needs_attention"&&r.commandId===null)setFeedback({error:true,message:"A evidência não autorizou a suspensão. Nenhuma entrega foi admitida."});
-    else if(typeof r.commandId==="string"&&["pending","processing","unknown","delivered","blocked"].includes(r.state))
+    else if(typeof r.commandId==="string"&&["pending","processing","unknown","delivered","blocked","superseded"].includes(r.state))
       setFeedback({error:false,message:"Decisão registrada: "+(deliveryLabels[r.state]??r.state)+". Consulte a fila e o recibo; o registro não confirma suspensão."});
     else throw Error("not_confirmed");
    }
@@ -95,7 +99,7 @@ export function SuspensionPanel({productId,view,canWrite,locked,onRefresh}:{
      {operation.action==="publish_suspend_policy"?<><div><dt>Política</dt><dd>{operation.input.policyId} · versão {operation.input.expectedVersion+1} · {operation.input.enabled?"habilitada":"desabilitada"}</dd></div>
       <div><dt>Calendário</dt><dd>{operation.input.calendar.revision} · {operation.input.calendar.validFrom} a {operation.input.calendar.validThrough}</dd></div>
       <div><dt>Feriados</dt><dd>{operation.input.calendar.holidays.join(", ")||"Nenhum informado na revisão"}</dd></div></>:
-     <><div><dt>Fatura</dt><dd>{operation.input.invoiceId}</dd></div>{operation.action==="publish_suspend_due"?<div><dt>Vencimento</dt><dd>{operation.input.dueDate}</dd></div>:
+     operation.action==="retire_suspension"?<div><dt>Decisão a retirar (sem envio)</dt><dd>{operation.input.decisionId}</dd></div>:<><div><dt>Fatura</dt><dd>{operation.input.invoiceId}</dd></div>{operation.action==="publish_suspend_due"?<div><dt>Vencimento</dt><dd>{operation.input.dueDate}</dd></div>:
        <div><dt>Operação</dt><dd>{operation.input.operationId} · política {operation.input.policyId} v{operation.input.policyVersion}</dd></div>}</>}
     </dl>
     <form className={styles.reviewForm} onSubmit={submit}><label>Senha FM para suspensão<input type="password" autoComplete="current-password" required maxLength={128} value={password} disabled={locked||busy} onChange={e=>setPassword(e.target.value)}/></label>
@@ -103,7 +107,7 @@ export function SuspensionPanel({productId,view,canWrite,locked,onRefresh}:{
      {!uncertain?<button type="button" className="button" disabled={locked||busy} onClick={()=>{setOperation(null);setPassword("");}}>Voltar</button>:null}</form>
    </>}
   {feedback?<p role={feedback.error?"alert":"status"}>{feedback.message}</p>:null}
-  <h3>Decisões de suspensão</h3>{data?.decisions.length?<ul className={styles.records}>{data.decisions.map(d=>{const c=view.commands.find(x=>x.id===d.command_id);
-    return <li key={d.id}><strong>{c?deliveryLabels[c.state]??c.state:d.proof_state}</strong><p>Fatura {d.terms.invoiceId} · licença {d.terms.licenseId} · prova {d.proof_outcome??"não confirmada"}.</p></li>;})}</ul>:<p>Nenhuma decisão de suspensão nesta consulta.</p>}
+  <h3>Decisões de suspensão</h3>{writable&&!operation&&data?.decisions.some(d=>d.proof_state!=="superseded")?<label>Referência de aprovação para retirada sem envio<input value={retirementApproval} maxLength={255} onChange={e=>setRetirementApproval(e.target.value)} disabled={locked||busy}/></label>:null}{data?.decisions.length?<ul className={styles.records}>{data.decisions.map(d=>{const c=view.commands.find(x=>x.id===d.command_id);
+    return <li key={d.id}><strong>{c?deliveryLabels[c.state]??c.state:d.proof_state}</strong><p>Fatura {d.terms.invoiceId} · licença {d.terms.licenseId} · prova {d.proof_outcome??"não confirmada"}.</p>{writable&&!operation&&!view.truncated.commands&&d.proof_state!=="superseded"&&((!c&&d.proof_state==="needs_attention")||(c&&["pending","blocked"].includes(c.state)&&c.attempts===0&&!c.receipt))?<button type="button" className="button" disabled={locked||busy||!retirementApproval.trim()} onClick={()=>{setOperation({action:"retire_suspension",input:{decisionId:d.id,licenseId:d.terms.licenseId,approvalReference:retirementApproval}});setPassword("");setUncertain(false);setFeedback(null);}}>Revisar retirada sem envio</button>:null}</li>;})}</ul>:<p>Nenhuma decisão de suspensão nesta consulta.</p>}
  </section>;
 }
