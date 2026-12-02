@@ -3,6 +3,7 @@ import {
   buildAtendeSuspension, parseAtendeSuspension,
   type AtendeSuspensionInvoice, type AtendeSuspensionObservation, type AtendeSuspensionPolicy,
 } from "../src/domain/billing/atende-native-suspension";
+import { nativeFingerprint } from "../src/domain/billing/atende-native-license";
 import type { AtendeCancellationSnapshot } from "../src/domain/billing/atende-native-lifecycle";
 import type { FmApprovedBusinessCalendar } from "../src/domain/billing/vende-commercial-policy-v1";
 import { uiCommand, uiId } from "./support/atende-license-ui-fixture";
@@ -10,9 +11,6 @@ import { uiCommand, uiId } from "./support/atende-license-ui-fixture";
 const scope = uiCommand().receiverHandoff.scope;
 const input = {operationId: uiId(30), licenseId: uiId(11), invoiceId: uiId(22),
   expectedRevision: 1, policyId: "atende_suspend_v1", policyVersion: 1, approvalReference: "approval/suspension"};
-const policy: AtendeSuspensionPolicy = { productCode: "ATENDEVENDEIA", action: "SUSPEND", scope,
-  licenseId: input.licenseId, policyId: input.policyId, version: 1, enabled: true,
-  approvalReference: "approval/policy", calendarRevision: "calendar-2026-12" };
 const snapshot: AtendeCancellationSnapshot = {scope, licenseId: input.licenseId, revision: 1,
   projectionHash: "a".repeat(64), planBinding: uiCommand().receiverHandoff.planBinding,
   periodStart: "2026-11-07T03:00:00.000Z", periodEnd: "2026-12-07T03:00:00.000Z",
@@ -27,8 +25,11 @@ const observation: AtendeSuspensionObservation = {scope, invoiceId: invoice.invo
   amountMinor: invoice.amountMinor, currency: invoice.currency, dueDate: invoice.dueDate,
   observationId: uiId(23), observedAt: "2026-12-12T03:00:00.000Z", outcome: "unpaid_verified"};
 const calendar: FmApprovedBusinessCalendar = {authority: "fm_governed_business_calendar",
-  revision: policy.calendarRevision, timezone: "America/Sao_Paulo", validFrom: "2026-12-01",
+  revision: "calendar-2026-12", timezone: "America/Sao_Paulo", validFrom: "2026-12-01",
   validThrough: "2027-01-31", holidays: []};
+const policy: AtendeSuspensionPolicy = { productCode: "ATENDEVENDEIA", action: "SUSPEND", scope,
+  licenseId: input.licenseId, policyId: input.policyId, version: 1, enabled: true,
+  approvalReference: "approval/policy", calendarRevision: calendar.revision, calendarSha256: nativeFingerprint(calendar) };
 const ids = {commandId: uiId(31), decisionId: uiId(32)};
 const now = new Date("2026-12-12T03:00:00.000Z");
 function build(overrides: {policy?: AtendeSuspensionPolicy | null; snapshot?: AtendeCancellationSnapshot;
@@ -53,11 +54,12 @@ describe("C06 native SUSPEND pure admission", () => {
     expect(() => build({now: before, observation: {...observation, observedAt: before.toISOString()}})).toThrow("suspension_not_due");
   });
   it("waits for three COMPLETE business days even after D5, respecting approved holidays", () => {
-    const revised = {...calendar, holidays: ["2026-12-08", "2026-12-09", "2026-12-10"]};
+    const revised = {...calendar, revision: "calendar-2026-12-r2", holidays: ["2026-12-08", "2026-12-09", "2026-12-10"]};
+    const revisedPolicy = {...policy, calendarRevision: revised.revision, calendarSha256: nativeFingerprint(revised)};
     const before = new Date("2026-12-16T02:59:59.999Z");
     const after = new Date("2026-12-16T03:00:00.000Z");
-    expect(() => build({calendar: revised, now: before, observation: {...observation, observedAt: before.toISOString()}})).toThrow("suspension_not_due");
-    expect(build({calendar: revised, now: after, observation: {...observation, observedAt: after.toISOString()}}).action).toBe("SUSPEND");
+    expect(() => build({calendar: revised, policy: revisedPolicy, now: before, observation: {...observation, observedAt: before.toISOString()}})).toThrow("suspension_not_due");
+    expect(build({calendar: revised, policy: revisedPolicy, now: after, observation: {...observation, observedAt: after.toISOString()}}).action).toBe("SUSPEND");
   });
   it("requires explicit native authorization and exact approved calendar coverage", () => {
     for (const p of [null, {...policy, enabled: false}, {...policy, version: 2},
@@ -66,6 +68,7 @@ describe("C06 native SUSPEND pure admission", () => {
       expect(() => build({policy: p})).toThrow("suspension_policy_denied");
     expect(() => build({calendar: null})).toThrow();
     expect(() => build({calendar: {...calendar, validThrough: "2026-12-09"}})).toThrow();
+    expect(() => build({calendar: {...calendar, holidays: ["2026-12-08"]}})).toThrow("suspension_policy_denied");
   });
   it("fails closed on cross-tenant, paid, unknown or conflicting invoice and predecessor", () => {
     for (const i of [{...invoice, scope: {...scope, local_tenant_id: "foreign"}}, {...invoice, invoiceId: uiId(90)},
@@ -85,6 +88,11 @@ describe("C06 native SUSPEND pure admission", () => {
       {...observation, providerCustomerRef: "cus_foreign"}, {...observation, dueDate: "2026-12-06"},
       {...observation, scope: {...scope, command_subscription_id: uiId(90)}}])
       expect(() => build({observation: o})).toThrow("suspension_financial_evidence_denied");
+  });
+  it("keeps the same immutable command within the freshness window", () => {
+    expect(build({now: new Date("2026-12-12T03:01:00.000Z")})).toEqual(build());
+    expect(() => build({observation: {...observation, observedAt: "2026-12-12T02:59:59.999Z"}}))
+      .toThrow("suspension_observation_before_due");
   });
   it("never accepts calendar, evidence or dates from the caller", () => {
     for (const extra of [{dueDate: invoice.dueDate}, {calendar}, {financialReference: observation}, {effectiveAt: now.toISOString()}])
