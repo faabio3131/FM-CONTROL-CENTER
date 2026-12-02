@@ -6,8 +6,8 @@ import { deny, validateNativeLicenseSource, type NativeLicenseSource } from "@/d
 import {
   COMMAND_LICENSE_LIMITS, COMMAND_LICENSE_RECEIPT_SCHEMA, commandLicenseCanonicalJson, commandLicensePath,
   commandLicenseRequestSignature, commandLicenseResponseSignature, commandLicenseSha256,
-  licenseExact, licenseId, licenseIso, licenseObject, parseCommandLicenseApplyBody, parseCommandLicenseJson,
-  parseCommandLicenseResponse, type CommandLicenseApplyRequest, type CommandLicenseKind, type CommandLicenseResult,
+  licenseExact, licenseId, licenseIso, licenseObject, parseCommandLicenseMutationBody, parseCommandLicenseJson,
+  parseCommandLicenseResponse, type CommandLicenseMutationRequest, type CommandLicenseKind, type CommandLicenseResult,
 } from "@/domain/integration/atendevendeia-license-contract";
 
 export const ATENDE_LICENSE_SENDER_SCHEMA = "atendevendeia.command.license.sender-bindings.v1";
@@ -104,7 +104,7 @@ export class AtendeLicenseTransport implements AtendeLicenseTransportPort {
   } = {}) {}
   async exchange(kind: CommandLicenseKind, source: NativeLicenseSource, immutableApplyBody: string,
     revalidate: (postIO?: boolean) => Promise<void>): Promise<CommandLicenseResult> {
-    const apply: CommandLicenseApplyRequest = parseCommandLicenseApplyBody(Buffer.from(immutableApplyBody));
+    const apply: CommandLicenseMutationRequest = parseCommandLicenseMutationBody(Buffer.from(immutableApplyBody));
     validateNativeLicenseSource(source);
     if (apply.scope.command_tenant_id !== source.tenant_id || apply.scope.command_product_id !== source.product_id ||
       apply.scope.command_source_id !== source.id) deny("transport_scope_invalid", 403);

@@ -179,6 +179,7 @@ export class PostgresAtendeLicenseRepository {
       b.customer_id !== c.customer_id || b.customer_binding_id !== c.customer_binding_id ||
       b.subscription_id !== c.subscription_id || b.local_tenant_id !== c.local_tenant_id ||
       d.terms.providerCustomerRef !== c.provider_customer_ref ||
+      (d.terms.lifecycleOperation === "RENEW" && c.invoice_period_end === null) ||
       (c.invoice_period_end !== null && c.invoice_period_end.toISOString() !== d.terms.periodEnd)) deny("decision_scope_changed");
   }
   async publishMapping(context: TenantContext, productId: string, input: AtendeMappingInput): Promise<MappingRow> {
@@ -434,7 +435,13 @@ export class PostgresAtendeLicenseRepository {
       const o = (await tx.query<AtendeOutboxRow>("SELECT * FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND id=$2 FOR UPDATE", [context.tenantId, claim.outbox.id])).rows[0];
       if (!o || o.claim_token !== claim.claim || o.state !== "processing" || !o.lease_until || o.lease_until <= now) deny("delivery_claim_lost");
       let authorized = await this.settlementUnchanged(tx, context, o);
-      try { await this.currentAuthority(tx, context, o, now, false); } catch { authorized = false; }
+      try {
+        await this.currentAuthority(tx, context, o, now, false);
+        if (claim.apply.schema_version === COMMAND_LICENSE_RENEW_SCHEMA) {
+          const currentBinding = await this.binding(tx, context.tenantId, o.product_id, o.license_id);
+          if (currentBinding.last_revision === claim.apply.expected_revision) await this.assertRenewalPredecessor(tx, context, currentBinding);
+        }
+      } catch { authorized = false; }
       // NOT_FOUND cannot make an uncertain network request safe to replace or retry.
       if (!result || result.outcome === "NOT_FOUND" || !result.receipt) {
         const state = o.receipt ? "delivered" : "unknown";
