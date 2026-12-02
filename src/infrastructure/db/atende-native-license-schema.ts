@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { bigint, boolean, check, foreignKey, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { bigint, boolean, check, date, foreignKey, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { billingInvoices } from "./billing-schema";
 import { productDefinitions } from "./platform-schema";
 
@@ -93,4 +93,35 @@ export const atendeNativeLifecyclePolicies = pgTable("fmcc_atende_native_lifecyc
   foreignKey({ name: "fmcc_atende_native_policy_binding_fk", columns: [t.tenantId, t.productId, t.licenseId],
     foreignColumns: [atendeNativeLicenseBindings.tenantId, atendeNativeLicenseBindings.productId, atendeNativeLicenseBindings.id] }),
   check("fmcc_atende_native_policy_version_ck", sql`${t.version} > 0`),
+]);
+
+/** Native SUSPEND policy and exact reviewed calendar; independent of CANCEL. */
+export const atendeNativeSuspendPolicies = pgTable("fmcc_atende_native_suspend_policy", {
+  id: uuid("id").defaultRandom().primaryKey(), tenantId: text("tenant_id").notNull(),
+  productId: uuid("product_id").notNull(), licenseId: uuid("license_id").notNull(),
+  policyId: text("policy_id").notNull(), version: integer("version").notNull(), enabled: boolean("enabled").notNull(),
+  approvalReference: text("approval_reference").notNull(), actorId: text("actor_id").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  calendar: jsonb("calendar").notNull(), calendarSha256: text("calendar_sha256").notNull(),
+}, t => [
+  uniqueIndex("fmcc_atende_suspend_policy_revision_uq").on(t.tenantId,t.productId,t.licenseId,t.version),
+  foreignKey({name:"fmcc_atende_suspend_policy_binding_fk",columns:[t.tenantId,t.productId,t.licenseId],
+    foreignColumns:[atendeNativeLicenseBindings.tenantId,atendeNativeLicenseBindings.productId,atendeNativeLicenseBindings.id]}),
+  check("fmcc_atende_suspend_policy_version_ck",sql`${t.version} > 0`),
+  check("fmcc_atende_suspend_policy_hash_ck",sql`${t.calendarSha256} ~ '^[a-f0-9]{64}$'`),
+]);
+/** Contractual civil due date for an existing invoice. No synthetic invoice. */
+export const atendeNativeSuspendDue = pgTable("fmcc_atende_native_suspend_due", {
+  id: uuid("id").defaultRandom().primaryKey(), tenantId: text("tenant_id").notNull(),
+  productId: uuid("product_id").notNull(), licenseId: uuid("license_id").notNull(), invoiceId: uuid("invoice_id").notNull(),
+  version: integer("version").notNull(), dueDate: date("due_date",{mode:"string"}).notNull(),
+  approvalReference: text("approval_reference").notNull(), actorId: text("actor_id").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, t => [
+  uniqueIndex("fmcc_atende_suspend_due_revision_uq").on(t.tenantId,t.productId,t.licenseId,t.invoiceId,t.version),
+  foreignKey({name:"fmcc_atende_suspend_due_binding_fk",columns:[t.tenantId,t.productId,t.licenseId],
+    foreignColumns:[atendeNativeLicenseBindings.tenantId,atendeNativeLicenseBindings.productId,atendeNativeLicenseBindings.id]}),
+  foreignKey({name:"fmcc_atende_suspend_due_invoice_fk",columns:[t.tenantId,t.invoiceId],
+    foreignColumns:[billingInvoices.tenantId,billingInvoices.id]}),
+  check("fmcc_atende_suspend_due_version_ck",sql`${t.version} > 0`),
 ]);

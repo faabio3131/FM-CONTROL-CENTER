@@ -1,10 +1,11 @@
 import { ATENDE_LICENSE_PROOF_TTL_MS, deny, nativeFingerprint } from "./atende-native-license";
-import { fmLocalCivilDate, scheduleVendeDelinquency, type FmApprovedBusinessCalendar } from "./vende-commercial-policy-v1";
+import { fmLocalCivilDate, scheduleVendeDelinquency, validateVendeBusinessCalendar, type FmApprovedBusinessCalendar } from "./vende-commercial-policy-v1";
 import {
   COMMAND_LICENSE_TRANSITION_SCHEMA, commandLicenseCanonicalJson, licenseExact, licenseHash, licenseId,
   licenseIso, licenseObject, licenseUuid, licenseVersion, parseCommandLicenseTransitionBody, sameCommandLicenseScope,
   type CommandLicenseScope, type CommandLicenseTransitionRequest,
 } from "@/domain/integration/atendevendeia-license-contract";
+import { isAtendePaymentDueDate } from "./atende-payment-readback";
 import type { AtendeCancellationSnapshot } from "./atende-native-lifecycle";
 
 const reference = (value: unknown): value is string =>
@@ -138,4 +139,36 @@ export function buildAtendeSuspension(
       observation_id: observation.observationId, observed_at: observation.observedAt},
   };
   return parseCommandLicenseTransitionBody(Buffer.from(commandLicenseCanonicalJson(request)));
+}
+
+/** Separate FM-authorized configuration actions, never fields on SUSPEND. */
+export interface AtendeSuspendPolicyInput {
+  licenseId: string; policyId: string; expectedVersion: number; enabled: boolean;
+  approvalReference: string; calendar: FmApprovedBusinessCalendar;
+}
+export interface AtendeSuspendDueInput {
+  licenseId: string; invoiceId: string; expectedVersion: number; dueDate: string; approvalReference: string;
+}
+const previousVersion = (v: unknown): v is number =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v < 2147483647;
+export function parseAtendeSuspendPolicy(value: unknown): AtendeSuspendPolicyInput {
+  if (!licenseObject(value) || !licenseExact(value, ["licenseId","policyId","expectedVersion","enabled","approvalReference","calendar"]) ||
+    !licenseUuid(value.licenseId) || !licenseId(value.policyId) || !previousVersion(value.expectedVersion) ||
+    typeof value.enabled !== "boolean" || !reference(value.approvalReference))
+    deny("suspension_policy_invalid",400);
+  const c=value.calendar;
+  if (!licenseObject(c) || !licenseExact(c,["authority","revision","timezone","validFrom","validThrough","holidays"]) ||
+    c.authority !== "fm_governed_business_calendar" || c.timezone !== "America/Sao_Paulo" ||
+    typeof c.revision !== "string" || !isAtendePaymentDueDate(c.validFrom) || !isAtendePaymentDueDate(c.validThrough) ||
+    !Array.isArray(c.holidays) || !c.holidays.every(isAtendePaymentDueDate)) deny("suspension_calendar_invalid",400);
+  try { validateVendeBusinessCalendar(c as unknown as FmApprovedBusinessCalendar); }
+  catch { deny("suspension_calendar_invalid",400); }
+  return value as unknown as AtendeSuspendPolicyInput;
+}
+export function parseAtendeSuspendDue(value: unknown): AtendeSuspendDueInput {
+  if (!licenseObject(value) || !licenseExact(value,["licenseId","invoiceId","expectedVersion","dueDate","approvalReference"]) ||
+    !licenseUuid(value.licenseId) || !licenseUuid(value.invoiceId) || !previousVersion(value.expectedVersion) ||
+    !isAtendePaymentDueDate(value.dueDate) || !reference(value.approvalReference))
+    deny("suspension_due_invalid",400);
+  return value as unknown as AtendeSuspendDueInput;
 }

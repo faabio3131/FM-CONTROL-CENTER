@@ -81,7 +81,7 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
   });
   afterAll(async () => {
     try {
-      for (const table of ["fmcc_audit_event", "fmcc_atende_native_license_outbox", "fmcc_atende_native_license_decision", "fmcc_atende_native_lifecycle_policy", "fmcc_atende_native_license_binding", "fmcc_atende_native_license_mapping",
+      for (const table of ["fmcc_audit_event", "fmcc_atende_native_license_outbox", "fmcc_atende_native_license_decision", "fmcc_atende_native_lifecycle_policy", "fmcc_atende_native_suspend_policy", "fmcc_atende_native_suspend_due", "fmcc_atende_native_license_binding", "fmcc_atende_native_license_mapping",
         "fmcc_billing_audit_event", "fmcc_billing_command_request", "fmcc_billing_provider_payment", "fmcc_billing_invoice", "fmcc_billing_subscription", "fmcc_billing_customer_binding",
         "fmcc_billing_customer", "fmcc_billing_product_plan", "fmcc_billing_product_route", "fmcc_billing_gateway_account", "fmcc_source_definition", "fmcc_product_definition"])
         await pool.query(`DELETE FROM ${table} WHERE tenant_id IN ($1,$2)`, [tenant, foreignTenant]);
@@ -526,6 +526,28 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
     expect((await repository.reconciliationPending(foreignTenant,isolatedClock())).some(x=>x.id===q.commandId)).toBe(false);
   });
 
+  it("C06 stores native suspension policy and due date in independent immutable revisions",async()=>{
+    const f=await fixture(),initial=await queued(f);await service().dispatch(context,proof,productId,initial.commandId);
+    const b=(await pool.query("SELECT id FROM fmcc_atende_native_license_binding WHERE tenant_id=$1 AND subscription_id=$2",[tenant,f.subscriptionId])).rows[0];
+    const next=await nextInvoice(f);
+    await pool.query("UPDATE fmcc_billing_invoice SET status='pending',period_end='2027-02-01T00:00:00Z' WHERE id=$1",[next.invoiceId]);
+    await pool.query("UPDATE fmcc_billing_provider_payment SET status='pending' WHERE invoice_id=$1",[next.invoiceId]);
+    const svc=new AtendeNativeLicenseService(repository,paid,delivering,()=>now,{...env,FMCC_ATENDEVENDAIA_SUSPENSION_ENABLED:"true"});
+    const policy={licenseId:b.id,policyId:"suspend_native",expectedVersion:0,enabled:true,approvalReference:"approval:calendar",
+      calendar:{authority:"fm_governed_business_calendar",revision:"calendar-2027-01",timezone:"America/Sao_Paulo",validFrom:"2027-01-01",validThrough:"2027-02-01",holidays:[]}};
+    const due={licenseId:b.id,invoiceId:next.invoiceId,expectedVersion:0,dueDate:"2027-01-01",approvalReference:"approval:due"};
+    await expect(service().publishSuspendPolicy(context,proof,productId,policy)).rejects.toThrow("suspension_disabled");
+    await expect(svc.publishSuspendDue(context,proof,productId,{...due,invoiceId:f.invoiceId})).rejects.toThrow("suspension_invoice_denied");
+    const a=await svc.publishSuspendPolicy(context,proof,productId,policy);
+    expect(a.version).toBe(1);expect(await svc.publishSuspendPolicy(context,proof,productId,policy)).toEqual(a);
+    const first=await svc.publishSuspendDue(context,proof,productId,due);
+    expect(first.due_date).toBe(due.dueDate);expect(await svc.publishSuspendDue(context,proof,productId,due)).toEqual(first);
+    await expect(svc.publishSuspendDue(context,proof,productId,{...due,dueDate:"2027-01-02"})).rejects.toThrow("suspension_due_conflict");
+    await expect(svc.publishSuspendPolicy(context,proof,productId,{...policy,expectedVersion:1,calendar:{...policy.calendar,holidays:["2027-01-02"]}})).rejects.toThrow("suspension_calendar_conflict");
+    expect((await svc.publishSuspendDue(context,proof,productId,{...due,expectedVersion:1,dueDate:"2027-01-02"})).version).toBe(2);
+    await expect(pool.query("UPDATE fmcc_atende_native_suspend_due SET due_date='2027-01-03' WHERE tenant_id=$1 AND invoice_id=$2",[tenant,next.invoiceId])).rejects.toThrow("immutable");
+    await expect(pool.query("UPDATE fmcc_atende_native_suspend_policy SET enabled=false WHERE tenant_id=$1 AND license_id=$2",[tenant,b.id])).rejects.toThrow("immutable");
+  });
   it("C06 schedules a contractual cancellation without a fake invoice and confirms it only on receipt",async()=>{
     const f=await fixture(),initial=await queued(f);await service().dispatch(context,proof,productId,initial.commandId);
     const b=(await pool.query("SELECT * FROM fmcc_atende_native_license_binding WHERE tenant_id=$1 AND subscription_id=$2",[tenant,f.subscriptionId])).rows[0];

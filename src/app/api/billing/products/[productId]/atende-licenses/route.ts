@@ -50,7 +50,7 @@ export async function POST(request: Request, { params }: Context) {
     const productId = (await params).productId; nativeUuid(productId);
     const body = await boundedBody(request);
     const action = body.action;
-    const field = action === "publish_mapping" || action === "prepare" || action === "publish_cancellation_policy" || action === "schedule_cancellation" ? "input" :
+    const field = action === "publish_mapping" || action === "prepare" || action === "publish_cancellation_policy" || action === "schedule_cancellation" || action === "publish_suspend_policy" || action === "publish_suspend_due" ? "input" :
       action === "verify_and_queue" ? "decisionId" : action === "dispatch" || action === "reconcile" || action === "retry_exact" ? "commandId" : null;
     if (!field || !licenseExact(body, ["action", "password", field]) || typeof body.password !== "string" || body.password.length > 128)
       deny("payload_invalid", 400);
@@ -60,6 +60,8 @@ export async function POST(request: Request, { params }: Context) {
       action === "prepare" ? await service.prepare(context, proof, productId, body.input) :
       action === "publish_cancellation_policy" ? await service.publishCancellationPolicy(context,proof,productId,body.input) :
       action === "schedule_cancellation" ? await service.scheduleCancellation(context,proof,productId,body.input) :
+      action === "publish_suspend_policy" ? await service.publishSuspendPolicy(context,proof,productId,body.input) :
+      action === "publish_suspend_due" ? await service.publishSuspendDue(context,proof,productId,body.input) :
       action === "verify_and_queue" ? await service.verifyAndQueue(context, proof, productId, body.decisionId as string) :
       action === "dispatch" ? await service.dispatch(context, proof, productId, body.commandId as string) :
       action === "retry_exact" ? await service.retryExact(context, proof, productId, body.commandId as string) :

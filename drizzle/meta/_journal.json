@@ -211,6 +211,13 @@
       "when": 1796221254980,
       "tag": "0029_atende_native_c06_lifecycle",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1796221254981,
+      "tag": "0030_atende_native_suspend_authority",
+      "breakpoints": true
     }
   ]
 }

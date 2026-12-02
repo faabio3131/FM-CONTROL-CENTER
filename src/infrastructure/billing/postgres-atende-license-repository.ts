@@ -12,6 +12,8 @@ import {
   type CommandLicensePlanCode,
 } from "@/domain/integration/atendevendeia-license-contract";
 import type { TenantContext } from "@/domain/security/tenant-context";
+import type { AtendeSuspendDueInput, AtendeSuspendPolicyInput } from "@/domain/billing/atende-native-suspension";
+import type { FmApprovedBusinessCalendar } from "@/domain/billing/vende-commercial-policy-v1";
 import { buildAtendeCancellation, type AtendeCancellationInput, type AtendeCancellationPolicy, type AtendeCancellationPolicyInput } from "@/domain/billing/atende-native-lifecycle";
 
 export interface AtendeCanonical {
@@ -37,6 +39,11 @@ interface BindingRow {
   last_revision: number; projection_sha256: string | null; period_start: Date | null; period_end: Date | null;
   review_required: string | null; lifecycle_status: "ACTIVE" | "CANCELLED";
 }
+interface SuspendPolicyRow {
+  policy_id:string; version:number; enabled:boolean; approval_reference:string;
+  calendar:FmApprovedBusinessCalendar; calendar_sha256:string;
+}
+interface SuspendDueRow { invoice_id:string; version:number; due_date:string; approval_reference:string }
 interface DecisionTerms extends AtendePrepareInput {
   expectedRevision: number; projectionStart: string; projectionEnd: string;
   expectedFingerprint: string | null;
@@ -225,6 +232,58 @@ export class PostgresAtendeLicenseRepository {
     const snapshot = {scope,licenseId:b.id,revision:b.last_revision,projectionHash:b.projection_sha256,planBinding,
       periodStart:iso(b.period_start),periodEnd:iso(b.period_end),status:b.lifecycle_status,reviewRequired:b.review_required};
     return {c,snapshot};
+  }
+  private async suspendPolicy(tx:PoolClient,tenant:string,product:string,license:string) {
+    return (await tx.query<SuspendPolicyRow>(`SELECT policy_id,version,enabled,approval_reference,calendar,calendar_sha256
+      FROM fmcc_atende_native_suspend_policy WHERE tenant_id=$1 AND product_id=$2 AND license_id=$3 ORDER BY version DESC LIMIT 1`,
+      [tenant,product,license])).rows[0]??null;
+  }
+  private async suspendDue(tx:PoolClient,tenant:string,product:string,license:string,invoice:string) {
+    return (await tx.query<SuspendDueRow>(`SELECT invoice_id,version,due_date::text,approval_reference FROM fmcc_atende_native_suspend_due
+      WHERE tenant_id=$1 AND product_id=$2 AND license_id=$3 AND invoice_id=$4 ORDER BY version DESC LIMIT 1`,
+      [tenant,product,license,invoice])).rows[0]??null;
+  }
+  async publishSuspendPolicy(context:TenantContext,productId:string,input:AtendeSuspendPolicyInput) {
+    return this.tx(async tx=>{
+      await this.lock(tx,context.tenantId,productId);
+      const b=await this.binding(tx,context.tenantId,productId,input.licenseId);
+      await this.cancellationScope(tx,b,false);
+      if(b.last_revision<1||b.lifecycle_status!=="ACTIVE"||b.review_required)deny("suspension_predecessor_invalid");
+      const prior=await this.suspendPolicy(tx,context.tenantId,productId,b.id), hash=nativeFingerprint(input.calendar);
+      if(prior&&prior.policy_id!==input.policyId)deny("suspension_policy_conflict");
+      if(prior?.version===input.expectedVersion+1&&prior.enabled===input.enabled&&
+        prior.approval_reference===input.approvalReference&&prior.calendar_sha256===hash)return prior;
+      if((prior?.version??0)!==input.expectedVersion)deny("suspension_policy_conflict");
+      if(prior&&prior.calendar.revision===input.calendar.revision&&prior.calendar_sha256!==hash)deny("suspension_calendar_conflict");
+      const row=(await tx.query<SuspendPolicyRow>(`INSERT INTO fmcc_atende_native_suspend_policy
+        (tenant_id,product_id,license_id,policy_id,version,enabled,approval_reference,actor_id,calendar,calendar_sha256)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING policy_id,version,enabled,approval_reference,calendar,calendar_sha256`,
+        [context.tenantId,productId,b.id,input.policyId,input.expectedVersion+1,input.enabled,input.approvalReference,
+          context.userId,input.calendar,hash])).rows[0];
+      await this.audit(tx,context,"suspension_policy_published",b.id);return row;
+    });
+  }
+  async publishSuspendDue(context:TenantContext,productId:string,input:AtendeSuspendDueInput) {
+    return this.tx(async tx=>{
+      await this.lock(tx,context.tenantId,productId);
+      const b=await this.binding(tx,context.tenantId,productId,input.licenseId);
+      await this.cancellationScope(tx,b,false);
+      const c=await this.canonical(tx,context.tenantId,productId,input.invoiceId,b.source_id);
+      canonicalAuthority({...c,subscription_status:c.subscription_status==="past_due"?"active":c.subscription_status},false);
+      frozenMapping(c,await this.mapping(tx,context.tenantId,productId,b.mapping_id));
+      if(b.last_revision<1||b.lifecycle_status!=="ACTIVE"||b.review_required||b.customer_id!==c.customer_id||
+        b.subscription_id!==c.subscription_id||b.customer_binding_id!==c.customer_binding_id||b.local_tenant_id!==c.local_tenant_id||
+        c.invoice_status!=="pending"||!["pending","PENDING","OVERDUE"].includes(c.payment_status)||!b.period_end||
+        !c.invoice_period_end||c.invoice_period_end<=b.period_end)deny("suspension_invoice_denied");
+      const prior=await this.suspendDue(tx,context.tenantId,productId,b.id,input.invoiceId);
+      if(prior?.version===input.expectedVersion+1&&prior.due_date===input.dueDate&&prior.approval_reference===input.approvalReference)return prior;
+      if((prior?.version??0)!==input.expectedVersion)deny("suspension_due_conflict");
+      const row=(await tx.query<SuspendDueRow>(`INSERT INTO fmcc_atende_native_suspend_due
+        (tenant_id,product_id,license_id,invoice_id,version,due_date,approval_reference,actor_id)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING invoice_id,version,due_date::text,approval_reference`,
+        [context.tenantId,productId,b.id,input.invoiceId,input.expectedVersion+1,input.dueDate,input.approvalReference,context.userId])).rows[0];
+      await this.audit(tx,context,"suspension_due_published",input.invoiceId);return row;
+    });
   }
   async publishCancellationPolicy(context: TenantContext, productId: string, input: AtendeCancellationPolicyInput) {
     return this.tx(async tx=>{
