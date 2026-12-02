@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   BillingProductInputError,
+  parseAtendeRenewalInvoiceTerms,
   ProductBillingAuthorityService,
   type ProductBillingAuthorityRepository,
 } from "../src/application/billing/product-billing-authority-service";
@@ -118,4 +119,13 @@ describe("product-scoped central billing authority", () => {
       amountMinor: 26900,
     })).rejects.toThrow("security.permission_denied:billing:write");
   });
+});
+
+describe("Atende renewal invoice terms",()=>{
+ const valid={expectedRevision:1,periodStart:"2026-12-01T00:00:00.000Z",periodEnd:"2027-01-01T00:00:00.000Z",approvalReference:"contract:c06-approved-test"};
+ it("accepts explicit terms without inferring a period",()=>{expect(parseAtendeRenewalInvoiceTerms(valid)).toEqual(valid)});
+ it("rejects missing, reversed, malformed or extra terms",()=>{
+  for(const input of [null,{}, {...valid,expectedRevision:0},{...valid,periodEnd:valid.periodStart},{...valid,approvalReference:""},{...valid,price:1}])
+    expect(()=>parseAtendeRenewalInvoiceTerms(input)).toThrow("billing.atende_renewal_terms_invalid");
+ });
 });

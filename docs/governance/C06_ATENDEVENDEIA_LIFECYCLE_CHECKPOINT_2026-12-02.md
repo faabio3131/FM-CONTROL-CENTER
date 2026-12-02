@@ -13,3 +13,7 @@ Contrato receptor/emissor sincronizado com Atende `ea1f59d877a13859d8a50c18c3107
 ## Reconciliação automática de recibos
 
 O worker nativo existente agora seleciona, em lote limitado, entregas desconhecidas ou com lease vencido e orçamento de leitura disponível. Novo opt-in `FMCC_ATENDEVENDEIA_LICENSE_RECONCILIATION_ENABLED=true`, não configurado nesta sessão. Usa somente consulta autenticada de recibo, CAS e backoff existentes; nunca reenvia automaticamente um apply incerto. Teste PostgreSQL para resposta perdida, opt-in, isolamento, conclusão idempotente. Ainda não executa agenda de inadimplência ou comandos de transição não pagos.
+
+## Fatura de renovação canônica
+
+O endpoint de preparação existente aceita termos explícitos de renovação, sob autoridade FM + step-up e opt-in `FMCC_ATENDEVENDEIA_RENEWAL_INVOICE_ENABLED`. O repositório de billing usa a mesma assinatura ativa e o mesmo catálogo, valida o recibo predecessor, período contíguo e ausência de fatura/comando concorrente; idempotência inclui os termos. Cria apenas a fatura local pendente, nunca pagamento, cobrança ou licença. Sem geração automática de mês, alteração de preço, prorrata ou troca de assinatura. Ainda requer testes PostgreSQL de ponta a ponta, interface de preparação e qualificação do caminho de gateway; nenhuma flag ativada.

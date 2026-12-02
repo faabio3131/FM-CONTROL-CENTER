@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { requirePermission, type TenantContext } from "@/domain/security/tenant-context";
+import { licenseExact, licenseIso, licenseObject } from "@/domain/integration/atendevendeia-license-contract";
 
 export type BillingPlanInterval = "monthly" | "yearly";
 export type BillingPlanStatus = "active" | "inactive";
@@ -23,6 +24,17 @@ export interface BillingProductRouteView {
   readonly status: "enabled" | "disabled";
 }
 
+export interface AtendeRenewalInvoiceTerms {
+  expectedRevision: number; periodStart: string; periodEnd: string; approvalReference: string;
+}
+export function parseAtendeRenewalInvoiceTerms(value: unknown): AtendeRenewalInvoiceTerms {
+  if (!licenseObject(value) || !licenseExact(value,["expectedRevision","periodStart","periodEnd","approvalReference"]) ||
+    !Number.isSafeInteger(value.expectedRevision) || Number(value.expectedRevision)<1 ||
+    !licenseIso(value.periodStart) || !licenseIso(value.periodEnd) || value.periodStart>=value.periodEnd ||
+    typeof value.approvalReference!=="string" || !/^[A-Za-z0-9][A-Za-z0-9._:/#-]{2,255}$/.test(value.approvalReference))
+    throw new BillingProductInputError("billing.atende_renewal_terms_invalid");
+  return value as unknown as AtendeRenewalInvoiceTerms;
+}
 export interface BillingPreparationView {
   readonly productId: string;
   readonly externalTenantId: string;
@@ -57,6 +69,7 @@ export interface ProductBillingAuthorityRepository {
     planCode: string;
     idempotencyKey: string;
     payloadHash: string;
+    renewal?: AtendeRenewalInvoiceTerms;
   }): Promise<BillingPreparationView>;
 }
 
@@ -122,6 +135,7 @@ export class ProductBillingAuthorityService {
     externalTenantId: string;
     planCode: string;
     idempotencyKey: string;
+    renewal?: unknown;
   }) {
     requirePermission(context, "billing:write");
     const externalTenantId = input.externalTenantId.trim();
@@ -130,13 +144,17 @@ export class ProductBillingAuthorityService {
     if (!EXTERNAL_TENANT.test(externalTenantId) || !CODE.test(planCode) || !IDEMPOTENCY.test(idempotencyKey))
       throw new BillingProductInputError();
 
+    const renewal = input.renewal === undefined ? undefined : parseAtendeRenewalInvoiceTerms(input.renewal);
+    if (renewal && (process.env.FMCC_ATENDEVENDEIA_RENEWAL_INVOICE_ENABLED !== "true" || context.tenantId !== process.env.FM_COMMAND_PLATFORM_ORGANIZATION_ID || !["owner","admin"].includes(context.role)))
+      throw new BillingProductInputError("billing.atende_renewal_invoice_not_authorized");
     return this.repository.prepareSubscriptionInvoice({
       tenantId: context.tenantId,
       productId,
       externalTenantId,
       planCode,
       idempotencyKey,
-      payloadHash: hashPreparation(productId, externalTenantId, planCode),
+      payloadHash: renewal ? createHash("sha256").update(JSON.stringify({productId,externalTenantId,planCode,renewal:[renewal.expectedRevision,renewal.periodStart,renewal.periodEnd,renewal.approvalReference]})).digest("hex") : hashPreparation(productId, externalTenantId, planCode),
+      ...(renewal ? { renewal } : {}),
     });
   }
 }

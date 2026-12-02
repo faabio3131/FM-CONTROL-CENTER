@@ -38,7 +38,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
     const prepared = await new ProductBillingAuthorityService(new PostgresProductBillingAuthorityRepository()).prepareSubscriptionInvoice(
       context,
       productId,
-      { externalTenantId: input.externalTenantId, planCode: input.planCode, idempotencyKey },
+      { externalTenantId: input.externalTenantId, planCode: input.planCode, idempotencyKey, ...(Object.hasOwn(input,"renewal")?{renewal:input.renewal}:{}) },
     );
     await recordAuditEvent(context, {
       action: "billing.subscription_invoice.prepare",
@@ -53,6 +53,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
         amountMinor: prepared.amountMinor,
         gatewayAccountId: prepared.gatewayAccountId,
         idempotentReplay: prepared.idempotentReplay,
+        ...(Object.hasOwn(input,"renewal")?{renewal:input.renewal}:{}),
       },
     });
     return NextResponse.json(prepared, { status: prepared.idempotentReplay ? 200 : 201 });
