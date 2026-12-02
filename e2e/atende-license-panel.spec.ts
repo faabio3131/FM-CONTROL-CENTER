@@ -253,3 +253,85 @@ test("C06 prepara fatura de renovacao com previa e recupera a mesma operacao apo
   // The intentional 503 is reported by Chromium; every other console/page error still fails.
   expect(errors).toEqual(["Failed to load resource: the server responded with a status of 503 (Service Unavailable)"]);
 });
+
+
+test("C06 SUSPEND registra política e vencimento, mantém operação idempotente e reconcilia sem reenvio",async({page})=>{
+  const view=licenseUiFixture(),writes:Record<string,unknown>[]=[];
+  const licenseId=uiId(11),invoiceId=uiId(6),commandId=uiId(51),decisionId=uiId(52);
+  view.capabilities.suspensionEnabled=true;
+  view.options.invoices[0]={...view.options.invoices[0],status:"pending",paymentStatus:"pending",periodEnd:"2027-01-01T12:00:00.000Z"};
+  view.suspension={bindings:[{id:licenseId,subscription_id:uiId(10),local_tenant_id:"tenant-ui",last_revision:1,
+    period_end:"2026-11-20T12:00:00.000Z",lifecycle_status:"ACTIVE",review_required:null,policy_id:null,version:null,
+    enabled:null,calendar_revision:null}],due:[],decisions:[],truncated:false};
+  const data=view.suspension;let lost=true;
+  const errors=await mount(page,view,{post:async(route,body)=>{
+    writes.push(body);
+    const input=body.input as Record<string,unknown>|undefined;
+    switch(body.action){
+      case "publish_suspend_policy":
+        expect(input).toMatchObject({licenseId,policyId:"native_suspend",expectedVersion:0,enabled:true,
+          calendar:{revision:"calendar-2026-11",timezone:"America/Sao_Paulo",holidays:["2026-11-20"]}});
+        Object.assign(data.bindings[0],{policy_id:"native_suspend",version:1,enabled:true,calendar_revision:"calendar-2026-11"});
+        return route.fulfill({status:200,json:{result:{policy_id:"native_suspend",version:1,enabled:true}}});
+      case "publish_suspend_due":
+        expect(input).toEqual({licenseId,invoiceId,expectedVersion:0,dueDate:"2026-11-20",approvalReference:"approval:due"});
+        data.due.push({license_id:licenseId,invoice_id:invoiceId,version:1,due_date:"2026-11-20",approval_reference:"approval:due"});
+        return route.fulfill({status:200,json:{result:{invoice_id:invoiceId,version:1,due_date:"2026-11-20"}}});
+      case "request_suspension":
+        expect(input).toMatchObject({licenseId,invoiceId,expectedRevision:1,policyId:"native_suspend",policyVersion:1,approvalReference:"approval:suspend"});
+        for(const field of ["tenantId","calendar","dueDate","effectiveAt","financialReference","amountMinor","paymentStatus"])expect(input).not.toHaveProperty(field);
+        if(lost){lost=false;return route.fulfill({status:503,json:{error:"uncertain"}});}
+        data.decisions.push({id:decisionId,command_id:commandId,proof_state:"verified",proof_outcome:"unpaid_verified",
+          terms:input as unknown as typeof data.decisions[number]["terms"]});
+        view.commands=[{...uiCommand(),id:commandId,decision_id:decisionId,license_id:licenseId,invoice_id:invoiceId,
+          lifecycleAction:"SUSPEND",effectiveAt:view.asOf,revision:2}];
+        return route.fulfill({status:200,json:{result:{decisionId,commandId,state:"pending"}}});
+      case "dispatch":
+        expect(body.commandId).toBe(commandId);Object.assign(view.commands[0],{state:"unknown",apply_attempts:1,attempts:1});
+        return route.fulfill({status:200,json:{result:{commandId,state:"unknown",reviewRequired:null}}});
+      case "reconcile":
+        expect(body.commandId).toBe(commandId);Object.assign(view.commands[0],{state:"delivered",receipt:{revision:2,applied_at:view.asOf,projection_sha256:"b".repeat(64)}});
+        return route.fulfill({status:200,json:{result:{commandId,state:"delivered",reviewRequired:null}}});
+      default:return route.fulfill({status:400,json:{error:"unexpected_fixture_action"}});
+    }
+  }});
+  const section=page.getByRole("region",{name:"Suspensão por inadimplência"});
+  await section.getByLabel("Licença",{exact:true}).selectOption(licenseId);
+  await section.getByLabel("Identificador da política").fill("native_suspend");
+  await section.getByLabel("Revisão do calendário aprovado").fill("calendar-2026-11");
+  await section.getByLabel("Início da cobertura do calendário").fill("2026-11-01");
+  await section.getByLabel("Fim da cobertura do calendário").fill("2027-01-31");
+  await section.getByLabel("Feriados aprovados",{exact:false}).fill("2026-11-20");
+  await section.getByLabel("Autorizar política de suspensão nativa").check();
+  await section.getByLabel("Referência de aprovação FM").fill("approval:calendar");
+  const confirm=async()=>{
+    await section.getByRole("button",{name:"Revisar suspensão",exact:true}).click();
+    await section.getByLabel("Senha FM para suspensão").fill("test-only-password");
+    await section.getByRole("button",{name:"Confirmar operação de suspensão",exact:true}).click();
+  };
+  await confirm();await expect(section.getByText("Política registrada.",{exact:false})).toBeVisible();
+  await section.getByLabel("Operação de suspensão").selectOption("due");
+  await section.getByLabel("Fatura pendente").selectOption(invoiceId);
+  await section.getByLabel("Vencimento civil contratual (Brasil)").fill("2026-11-20");
+  await section.getByLabel("Referência de aprovação FM").fill("approval:due");
+  await confirm();await expect(section.getByText("Vencimento contratual registrado",{exact:false})).toBeVisible();
+  await section.getByLabel("Operação de suspensão").selectOption("request");
+  await section.getByLabel("Referência de aprovação FM").fill("approval:suspend");
+  await confirm();await expect(section.getByRole("alert")).toContainText("Resultado não confirmado");
+  await expect(section.getByLabel("Senha FM para suspensão")).toHaveValue("");
+  await section.getByLabel("Senha FM para suspensão").fill("new-test-only-password");
+  await section.getByRole("button",{name:"Repetir mesma solicitação"}).click();
+  await expect(section.getByText("Decisão registrada:",{exact:false})).toBeVisible();
+  expect(writes[3].input).toEqual(writes[2].input);
+  await page.getByRole("button",{name:"Revisar entrega",exact:true}).click();
+  await page.getByLabel("Senha da conta corporativa FM").fill("test-only-password");
+  await page.getByRole("button",{name:"Entregar licença",exact:true}).click();
+  await expect(page.getByRole("button",{name:"Revisar recuperação da mesma entrega",exact:true})).toHaveCount(0);
+  await page.getByRole("button",{name:"Revisar consulta do recibo",exact:true}).click();
+  await page.getByLabel("Senha da conta corporativa FM").fill("test-only-password");
+  await page.getByRole("button",{name:"Consultar recibo",exact:true}).click();
+  await expect(page.getByText("Recibo de entrega registrado.",{exact:false})).toBeVisible();
+  expect(writes.map(w=>w.action)).toEqual(["publish_suspend_policy","publish_suspend_due","request_suspension","request_suspension","dispatch","reconcile"]);
+  expect(await page.evaluate(()=>({local:localStorage.length,session:sessionStorage.length}))).toEqual({local:0,session:0});
+  expect(errors.filter(e=>!e.includes("503"))).toEqual([]);
+});
