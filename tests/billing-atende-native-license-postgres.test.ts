@@ -463,4 +463,32 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
       VALUES($1,$2,$3,$4,$5,$6,1,'{}',$7)`, [d.command_id, tenant, productId, d.license_id, d.id, d.invoice_id, commandLicenseSha256("{}")]);
     await expect(service().inspect(context, productId)).rejects.toThrow("outbox_integrity_invalid");
   });
+  it("C06 receipt worker resolves a lost response without any second apply and honors opt-in/backoff", async () => {
+    const q=await queued(await fixture());
+    const calls: { kind: string; id: string }[]=[];
+    const transport: AtendeLicenseTransportPort={ exchange: async (kind,_source,body,check)=>{
+      const req=parseCommandLicenseApplyBody(Buffer.from(body));
+      calls.push({kind,id:req.command_id}); await check();
+      if(kind==="apply")throw Error("simulated_lost_response_after_remote_commit");
+      await check(true);return result(body);
+    }};
+    const svc=service(transport);
+    expect((await svc.dispatch(context,proof,productId,q.commandId)).state).toBe("unknown");
+    const isolatedClock=()=>new Date(now.getTime()+300_001);
+    const worker=new AtendeNativeLicenseService(repository,paid,transport,isolatedClock,
+      {...env,FMCC_ATENDEVENDEIA_LICENSE_RECONCILIATION_ENABLED:"true"});
+    const disabled=new AtendeNativeLicenseService(repository,paid,transport,isolatedClock,env);
+    await disabled.runWorker();
+    expect(calls.filter(c=>c.id===q.commandId).map(c=>c.kind)).toEqual(["apply"]);
+    // The shared test tenant may contain older unresolved commands. The
+    // bounded selector is tested directly; repeated ticks cannot resend apply.
+    expect((await repository.reconciliationPending(tenant,isolatedClock(),10)).every(x=>x.productId===productId)).toBe(true);
+    for(let i=0;i<5&&(await outbox(q.commandId)).state!=="delivered";i++)await worker.runWorker();
+    expect((await outbox(q.commandId)).state).toBe("delivered");
+    expect(calls.filter(c=>c.id===q.commandId).map(c=>c.kind)).toEqual(["apply","receipt"]);
+    await worker.runWorker();
+    expect(calls.filter(c=>c.id===q.commandId)).toHaveLength(2);
+    expect((await repository.reconciliationPending(foreignTenant,isolatedClock())).some(x=>x.id===q.commandId)).toBe(false);
+  });
+
 });

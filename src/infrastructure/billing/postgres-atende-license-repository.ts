@@ -498,6 +498,18 @@ export class PostgresAtendeLicenseRepository {
       FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND state='pending' ORDER BY created_at LIMIT $2`, [tenant, Math.min(10, Math.max(1, limit))]);
     return rows.rows;
   }
+  /** C06: bounded recovery of uncertain outcomes, never a new apply. Selection
+   * is not authority: claimDelivery rechecks tenant, lease, budget and scope. */
+  async reconciliationPending(tenant: string, now: Date, limit = 10): Promise<{ id: string; productId: string }[]> {
+    if (!Number.isFinite(now.getTime()) || !Number.isSafeInteger(limit) || limit < 1 || limit > 10) deny("reconciliation_input_invalid");
+    const rows = await this.pool.query<{ id: string; productId: string }>(`SELECT id,product_id AS "productId"
+      FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND receipt IS NULL
+      AND (state='unknown' OR (state='processing' AND lease_until<=$2))
+      AND readback_attempts<$3 AND (next_receipt_at IS NULL OR next_receipt_at<=$2)
+      ORDER BY next_receipt_at NULLS FIRST,created_at,id LIMIT $4`,
+      [tenant, now, ATENDE_LICENSE_MAX_RECEIPT_ATTEMPTS, limit]);
+    return rows.rows;
+  }
   async blockBeforeDelivery(context: TenantContext, productId: string, commandId: string, code: string): Promise<void> {
     await this.tx(async tx => {
       await this.lock(tx, context.tenantId, productId);

@@ -101,6 +101,20 @@ export class AtendeNativeLicenseService {
         results.push({ commandId: item.id, state });
       }
     }
+    // Separate explicit opt-in. An uncertain delivery can be resolved only
+    // by authenticated receipt readback, never by an automated second apply.
+    if (this.env.FMCC_ATENDEVENDEIA_LICENSE_RECONCILIATION_ENABLED === "true") {
+      for (const item of await this.repository.reconciliationPending(tenantId, this.clock())) {
+        if (this.env.FMCC_ATENDEVENDEIA_LICENSE_RECONCILIATION_ENABLED !== "true" ||
+          this.env.FMCC_ATENDEVENDEIA_LICENSE_WORKER_ENABLED !== "true") break;
+        try { results.push(await this.deliver(context, item.productId, item.id, "receipt")); }
+        catch {
+          let state = "unknown";
+          try { state = await this.repository.observeWorkerOutcome(tenantId, item.productId, item.id); } catch { /* Preserve uncertainty. */ }
+          results.push({ commandId: item.id, state });
+        }
+      }
+    }
     return { processed: results.length, results };
   }
 }

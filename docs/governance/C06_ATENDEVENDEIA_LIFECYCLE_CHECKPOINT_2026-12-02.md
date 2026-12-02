@@ -9,3 +9,7 @@ Restante: C06-02 migração de plano versionada e mudança atômica do binding; 
 ## Checkpoint de contrato e renovação
 
 Contrato receptor/emissor sincronizado com Atende `ea1f59d877a13859d8a50c18c31079d6c375e7ca`: schema explícito de transições, validado pelo mesmo transporte HMAC e recibo C04. Reforçada renovação: fatura não pode perder o fim de vigência depois da decisão; predecessor é revalidado também na confirmação de entrega. Emissão de transições não pagas ainda não está habilitada: decisão/outbox atuais exigem invoice_id único, não reutilizar a fatura nem inventar pagamentos. Migração de plano exige prova imutável da oferta alvo e mudança atômica do vínculo sob recibo. Reembolso confirmado não equivale a instrução para devolver dinheiro. Nenhuma política de cobrança nova aprovada por esta mudança.
+
+## Reconciliação automática de recibos
+
+O worker nativo existente agora seleciona, em lote limitado, entregas desconhecidas ou com lease vencido e orçamento de leitura disponível. Novo opt-in `FMCC_ATENDEVENDEIA_LICENSE_RECONCILIATION_ENABLED=true`, não configurado nesta sessão. Usa somente consulta autenticada de recibo, CAS e backoff existentes; nunca reenvia automaticamente um apply incerto. Teste PostgreSQL para resposta perdida, opt-in, isolamento, conclusão idempotente. Ainda não executa agenda de inadimplência ou comandos de transição não pagos.
