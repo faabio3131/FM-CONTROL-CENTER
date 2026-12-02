@@ -1,5 +1,5 @@
 import type { AtendePaymentExpectation, AtendePaymentOutcome, AtendePaymentReadbackPort, AtendePaymentReadbackScope } from "@/domain/billing/atende-payment-readback";
-import { AtendePaymentReadbackDenied } from "@/domain/billing/atende-payment-readback";
+import { AtendePaymentReadbackDenied, isAtendePaymentDueDate } from "@/domain/billing/atende-payment-readback";
 import { resolveGatewaySecret } from "./secret-resolver";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -17,7 +17,8 @@ export class AsaasAtendePaymentReadOnlyClient implements AtendePaymentReadbackPo
     if (scope.provider !== "asaas" || !Object.hasOwn(origins, scope.environment) || !scope.tenantId ||
       !UUID.test(scope.gatewayAccountId) || !scope.secretRef || !UUID.test(expected.invoiceId) ||
       !/^pay_[A-Za-z0-9_-]{1,128}$/.test(expected.paymentId) || !/^cus_[A-Za-z0-9_-]{1,128}$/.test(expected.providerCustomerRef) ||
-      !Number.isSafeInteger(expected.amountMinor) || expected.amountMinor <= 0 || expected.currency !== "BRL") throw new AtendePaymentReadbackDenied();
+      !Number.isSafeInteger(expected.amountMinor) || expected.amountMinor <= 0 || expected.currency !== "BRL" ||
+      (expected.dueDate !== undefined && !isAtendePaymentDueDate(expected.dueDate))) throw new AtendePaymentReadbackDenied();
     try {
       const secret = await this.secrets(scope);
       if (!/^[\x21-\x7e]{12,2048}$/.test(secret)) throw new AtendePaymentReadbackDenied();
@@ -42,6 +43,7 @@ export class AsaasAtendePaymentReadOnlyClient implements AtendePaymentReadbackPo
       // explicitly, a conflicting value must not inherit that account default.
       if (payment.id !== expected.paymentId || payment.customer !== expected.providerCustomerRef ||
         payment.externalReference !== expected.invoiceId || payment.deleted !== false ||
+        (expected.dueDate !== undefined && payment.dueDate !== expected.dueDate) ||
         (payment.currency !== undefined && payment.currency !== "BRL") ||
         typeof payment.value !== "number" || !Number.isFinite(payment.value) ||
         Math.abs(payment.value * 100 - expected.amountMinor) > 0.001 ||
