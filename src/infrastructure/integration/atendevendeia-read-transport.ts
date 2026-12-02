@@ -189,9 +189,10 @@ export function validateAtendeVendeiaSource(source: SourceDefinition, domain: At
     return atendeReadFailure("source_binding_invalid");
   }
   const keys = Object.keys(source.config);
-  if (!keys.includes("baseUrl") || keys.some(key => !["baseUrl", ...(commercial ? [] : ["windowDays"])].includes(key))) {
+  if (!keys.includes("baseUrl") || keys.some(key => !["baseUrl", ...(commercial ? [] : ["windowDays", "quotaEnabled"])].includes(key))) {
     return atendeReadFailure("source_binding_invalid");
   }
+  if (Object.hasOwn(source.config, "quotaEnabled") && typeof source.config.quotaEnabled !== "boolean") return atendeReadFailure("source_binding_invalid");
   atendeReadOrigin(source.config.baseUrl);
   if (Object.hasOwn(source.config, "windowDays") && (!Number.isSafeInteger(source.config.windowDays) ||
       Number(source.config.windowDays) < 1 || Number(source.config.windowDays) > 31)) return atendeReadFailure("source_binding_invalid");
@@ -210,7 +211,7 @@ export class AtendeVendeiaReadTransport {
   }
   async read(context: ConnectorContext, source: SourceDefinition, domain: AtendeVendeiaReadDomain, kind: AtendeVendeiaReadKind): Promise<{asOf: string; data: unknown}> {
     validateAtendeVendeiaSource(source, domain);
-    if (context.tenantId !== source.tenantId || (kind !== domain && kind !== "health") ||
+    if (context.tenantId !== source.tenantId || (kind !== domain && kind !== "health" && !(kind === "quota" && domain === "usage" && source.config.quotaEnabled === true)) ||
         !Number.isSafeInteger(context.timeoutMs) || context.timeoutMs <= 0) return atendeReadFailure("scope_invalid");
     const startedAt = this.clock(), timeoutMs = Math.min(context.timeoutMs, MAX_TIMEOUT_MS);
     const controller = new AbortController();

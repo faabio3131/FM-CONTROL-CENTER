@@ -9,8 +9,8 @@ export const ATENDEVENDEIA_RESPONSE_SCHEMA = "atendevendeia.command.read-respons
 export const ATENDEVENDEIA_BINDINGS_SCHEMA = "fmcc.atendevendeia-read-bindings.v1";
 export const ATENDEVENDEIA_REQUEST_SIGNATURE_DOMAIN = "ATENDEVENDEIA-COMMAND-READ-V1";
 export const ATENDEVENDEIA_RESPONSE_SIGNATURE_DOMAIN = "ATENDEVENDEIA-COMMAND-READ-RESPONSE-V1";
-export type AtendeVendeiaReadKind = "health" | "commercial" | "usage";
-export type AtendeVendeiaReadDomain = Exclude<AtendeVendeiaReadKind, "health">;
+export type AtendeVendeiaReadKind = "health" | "commercial" | "usage" | "quota";
+export type AtendeVendeiaReadDomain = "commercial" | "usage";
 export const ATENDEVENDEIA_PLAN_CODES = ["BASIC", "STANDARD", "PRO", "PREMIUM"] as const;
 export type AtendeVendeiaPlanCode = typeof ATENDEVENDEIA_PLAN_CODES[number];
 export const ATENDEVENDEIA_FEATURE_CODES = [
@@ -114,4 +114,12 @@ export interface AtendeVendeiaCommercialSnapshot {
     readonly payload: AtendeVendeiaSubscriptionSnapshot;
     readonly source_timestamp: string;
   }[];
+}
+
+export interface AtendeVendeiaQuotaMetric {
+ readonly metric:"aiActions"|"followUps"|"recoveryActions";readonly used:number;readonly limit:number|null;readonly remaining:number|null;readonly thresholds:readonly number[];readonly blocked:boolean;
+}
+export interface AtendeVendeiaQuotaSnapshot {
+ readonly schema_version:"atendevendeia.fmcc.quota.v1";readonly product_code:"ATENDEVENDEIA";readonly as_of:string;readonly period_key:string;readonly authority:"LOCAL_TRANSACTIONAL_COUNTERS";
+ readonly tenants:readonly {readonly tenantId:string;readonly active:boolean;readonly metrics:readonly AtendeVendeiaQuotaMetric[]}[];
 }

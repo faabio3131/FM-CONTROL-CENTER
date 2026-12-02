@@ -3,7 +3,7 @@ import {
   ATENDEVENDEIA_CAPABILITIES, ATENDEVENDEIA_FEATURE_CODES, ATENDEVENDEIA_PLAN_CODES,
   ATENDEVENDEIA_USAGE_COUNTERS, type AtendeVendeiaCommercialSnapshot, type AtendeVendeiaEntitlementSnapshot,
   type AtendeVendeiaFeatureCode, type AtendeVendeiaReadDomain, type AtendeVendeiaSubscriptionSnapshot,
-  type AtendeVendeiaUsageCounters, type AtendeVendeiaUsageSnapshot,
+  type AtendeVendeiaUsageCounters, type AtendeVendeiaUsageSnapshot, type AtendeVendeiaQuotaSnapshot,
 } from "@/domain/integration/atendevendeia-read-contract";
 import {
   atendeReadCount, atendeReadExactKeys as exact, atendeReadFailure as fail,
@@ -186,4 +186,30 @@ export function parseAtendeVendeiaUsage(value: unknown, asOf: string, days: numb
     window_start: row.window_start as string, window_days: days, metering: "RECORDED_EVENTS_ONLY",
     quota_enforcement: "NOT_INTEGRATED", cost_currency: "USD", cost_unit: "MICRO_USD", groups, totals, coverage,
   };
+}
+
+/** C05 is a distinct snapshot. Reject unverifiable arithmetic, duplicate
+ * tenants/metrics, and unexpected fields; the C08 transport authenticates scope. */
+export function parseAtendeVendeiaQuota(value:unknown,asOf:string):AtendeVendeiaQuotaSnapshot {
+ const row=object(value);exact(row,["schema_version","product_code","as_of","period_key","authority","tenants"]);
+ if(row.schema_version!=="atendevendeia.fmcc.quota.v1"||row.product_code!=="ATENDEVENDEIA"||row.as_of!==asOf||!atendeReadIso(asOf)||row.period_key!==asOf.slice(0,7)||row.authority!=="LOCAL_TRANSACTIONAL_COUNTERS")return fail("schema_invalid");
+ const tenants=array(row.tenants,100).map(raw=>{
+  const tenant=object(raw);exact(tenant,["tenantId","active","metrics"]);
+  if(typeof tenant.active!=="boolean")return fail("schema_invalid");
+  const active=tenant.active;
+  const metrics=array(tenant.metrics,3).map(rawMetric=>{
+   const m=object(rawMetric);exact(m,["metric","used","limit","remaining","thresholds","blocked"]);
+   const metric=choice(m.metric,["aiActions","followUps","recoveryActions"] as const),used=count(m.used);
+   const limit=active?count(m.limit):null;
+   if(!active&&m.limit!==null)return fail("schema_invalid");
+   const remaining=limit===null?null:Math.max(0,limit-used),blocked=limit===null||used>=limit;
+   const thresholds=limit===null?[]:[70,90,100].filter(n=>limit===0?n===100:BigInt(used)*100n>=BigInt(limit)*BigInt(n));
+   if(m.remaining!==remaining||m.blocked!==blocked||!Array.isArray(m.thresholds)||JSON.stringify(m.thresholds)!==JSON.stringify(thresholds))return fail("schema_invalid");
+   return {metric,used,limit,remaining,thresholds,blocked};
+  });
+  if(metrics.length!==3)return fail("schema_invalid");unique(metrics.map(m=>m.metric));
+  return {tenantId:id(tenant.tenantId),active,metrics};
+ });
+ if(!tenants.length)return fail("schema_invalid");unique(tenants.map(t=>t.tenantId));
+ return {schema_version:"atendevendeia.fmcc.quota.v1",product_code:"ATENDEVENDEIA",as_of:asOf,period_key:asOf.slice(0,7),authority:"LOCAL_TRANSACTIONAL_COUNTERS",tenants};
 }

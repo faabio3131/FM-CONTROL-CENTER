@@ -163,7 +163,7 @@ export function SourceControlPanel({ products, sources, canWrite, supportedAdapt
           freshnessSeconds,
           config: config.sourceType === UNIVERSAL_SAAS_SOURCE_TYPE
             ? { baseUrl, productSlug: product?.slug }
-            : { baseUrl },
+            : { baseUrl, ...(config.sourceType === ATENDEVENDEIA_USAGE_SOURCE_TYPE && form.get("quotaEnabled") === "on" ? { quotaEnabled: true } : {}) },
         }),
       });
       const body = await json(response);
@@ -499,6 +499,7 @@ export function SourceControlPanel({ products, sources, canWrite, supportedAdapt
                   disabled={!selection || alreadyRegistered}
                 />
               </label>
+              {selection?.sourceType === ATENDEVENDEIA_USAGE_SOURCE_TYPE ? <label><input name="quotaEnabled" type="checkbox" /> Autorizar solicitação de leitura C05 (exige autorização independente no SaaS).</label> : null}
               <label>
                 Atualidade esperada (segundos)
                 <input

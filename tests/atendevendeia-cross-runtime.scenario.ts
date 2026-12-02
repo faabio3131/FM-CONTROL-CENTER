@@ -89,7 +89,7 @@ beforeAll(async () => {
         productId: product.id, name: "Synthetic " + side + " " + domain, sourceType: type, mappingVersion: type,
         authoritativeDomain: domain === "commercial" ? "commercial" : "operational-usage", syncMode: "pull",
         secretRef: domain === "commercial" ? ATENDEVENDEIA_COMMERCIAL_SECRET_REF : ATENDEVENDEIA_USAGE_SECRET_REF,
-        freshnessSeconds: 300, config: { baseUrl: "https://127.0.0.1:1", ...(domain === "usage" ? { windowDays: 7 } : {}) },
+        freshnessSeconds: 300, config: { baseUrl: "https://127.0.0.1:1", ...(domain === "usage" ? { windowDays: 7, quotaEnabled: true } : {}) },
       });
       fixtures.push({ side, domain, source, binding: {
         keyId: "c08_" + side + "_" + domain, commandTenantId: contexts[side].tenantId, commandProductId: product.id,
@@ -102,7 +102,7 @@ beforeAll(async () => {
     schema_version: "atendevendeia.command.cross-runtime.fixture.v1", local_tenants: localTenants,
     bindings: fixtures.map(f => ({ keyId: f.binding.keyId, commandTenantId: f.source.tenantId, commandProductId: f.source.productId,
       commandSourceId: f.source.id, localTenantIds: [f.side === "a" ? localTenants.alpha : localTenants.beta], secretFile: f.binding.secretFile,
-      enabled: true, expiresAt: f.binding.expiresAt, kinds: ["health", f.domain] })),
+      enabled: true, expiresAt: f.binding.expiresAt, kinds: f.domain === "usage" ? ["health", "usage", "quota"] : ["health", f.domain] })),
   }), { mode: 0o600, flag: "wx" });
   server = spawn(process.execPath, ["--import", "tsx", join(fixtureRoot, "tests/commandReadServer.fixture.ts")], {
     cwd: fixtureRoot, env: process.env, stdio: ["ignore", "ignore", "inherit", "ipc"],
@@ -177,6 +177,16 @@ describe("actual Command ↔ AtendeVendeIA authenticated read runtime", () => {
     for (const forbidden of [localTenants.forbidden, "C08_PRIVATE_", "C08_FORBIDDEN_", "example.invalid", "456789", "888888", "999999"]) expect(payload).not.toContain(forbidden);
   });
 
+  it("reads only the signed C05 local quota scope without changing C08 facts",async()=>{
+    const connector=new AtendeVendeiaOperationalUsageConnector();
+    const alpha=await connector.quotaSnapshot(connectorContext("a"),fixture("a","usage").source);
+    const beta=await connector.quotaSnapshot(connectorContext("b"),fixture("b","usage").source);
+    expect(alpha.tenants).toHaveLength(1);
+    expect(alpha.tenants[0]).toMatchObject({tenantId:localTenants.alpha,active:true,metrics:[{metric:"aiActions",used:7000,limit:10000,remaining:3000,thresholds:[70],blocked:false},{metric:"followUps"},{metric:"recoveryActions"}]});
+    expect(beta.tenants).toHaveLength(1);expect(beta.tenants[0]).toMatchObject({tenantId:localTenants.beta,active:false,metrics:[{metric:"aiActions",limit:null,blocked:true},{metric:"followUps"},{metric:"recoveryActions"}]});
+    expect(JSON.stringify(alpha)).not.toContain(localTenants.beta);expect(JSON.stringify(alpha)).not.toContain(localTenants.forbidden);
+    await expect(connector.quotaSnapshot(connectorContext("b"),fixture("a","usage").source)).rejects.toThrow("scope_invalid");
+  });
   it("denies durable nonce replay, another scope/domain, request tampering and an unauthenticated response", async () => {
     let capture: { url: string; init: RequestInit } | undefined;
     const captureFetch: typeof fetch = async (input, init) => {
