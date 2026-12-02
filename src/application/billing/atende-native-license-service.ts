@@ -21,7 +21,7 @@ export class AtendeNativeLicenseService {
     return { ...(await this.repository.inspect(context, productId)),
       capabilities: { deliveryEnabled: this.env.FMCC_ATENDEVENDEIA_LICENSE_ENABLED === "true",
         verificationEnabled: this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED === "true",
-        workerEnabled: this.env.FMCC_ATENDEVENDEIA_LICENSE_WORKER_ENABLED === "true",
+        workerEnabled: this.env.FMCC_ATENDEVENDEIA_LICENSE_WORKER_ENABLED === "true", renewalInvoiceEnabled: this.env.FMCC_ATENDEVENDEIA_RENEWAL_INVOICE_ENABLED === "true",
         maxApplyAttempts: ATENDE_LICENSE_MAX_APPLY_ATTEMPTS, maxReceiptAttempts: ATENDE_LICENSE_MAX_RECEIPT_ATTEMPTS } };
   }
   async publishMapping(context: TenantContext, proof: StepUpProof, productId: string, input: unknown) {

@@ -8,6 +8,7 @@ import {
   proofLabels, proofOutcomeLabels, readActionResult, readAtendeLicenseView, utcInput, type AtendeLicenseView, type LicenseAction,
 } from "./license-view";
 import styles from "./licenses.module.css";
+import { RenewalInvoicePanel } from "./renewal-invoice-panel";
 
 type SourceAction = { action: "register_source"; name: string; origin: string };
 type Review = { request: LicenseAction | SourceAction; title: string; details: { label: string; value: string }[]; attempted: boolean };
@@ -218,6 +219,7 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
       {!canWrite ? <p role="status">Sua sessão permite consulta. As ações exigem administração comercial autorizada da FM.</p> : null}
     </section>
 
+    {view ? <RenewalInvoicePanel productId={productId} view={view} canWrite={canWrite} locked={locked} onRefresh={refresh} /> : null}
     {review ? <section className="panel" aria-labelledby="license-review-title">
       <h2 id="license-review-title" tabIndex={-1} ref={reviewHeading}>{review.title}</h2>
       <dl className={styles.details}>{review.details.map(detail => <div key={detail.label}><dt>{detail.label}</dt><dd>{detail.value}</dd></div>)}</dl>

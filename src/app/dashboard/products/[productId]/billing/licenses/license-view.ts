@@ -35,7 +35,7 @@ export interface AtendeLicenseView {
   truncated: { mappings: boolean; decisions: boolean; commands: boolean };
   mappings: LicenseMappingView[]; decisions: LicenseDecisionView[]; commands: LicenseCommandView[];
   options: LicenseOptions;
-  capabilities: { deliveryEnabled: boolean; verificationEnabled: boolean; workerEnabled: boolean;
+  capabilities: { deliveryEnabled: boolean; verificationEnabled: boolean; workerEnabled: boolean; renewalInvoiceEnabled: boolean;
     maxApplyAttempts: number; maxReceiptAttempts: number };
 }
 export type LicenseAction =
@@ -77,7 +77,7 @@ export function readAtendeLicenseView(value: unknown, observedAt?: number): Aten
       delivered: integer(totals.delivered), blocked: integer(totals.blocked) },
     truncated: { mappings: boolean(recordTruncation.mappings), decisions: boolean(recordTruncation.decisions), commands: boolean(recordTruncation.commands) },
     capabilities: { deliveryEnabled: boolean(capabilities.deliveryEnabled),
-      verificationEnabled: boolean(capabilities.verificationEnabled), workerEnabled: boolean(capabilities.workerEnabled),
+      verificationEnabled: boolean(capabilities.verificationEnabled), workerEnabled: boolean(capabilities.workerEnabled), renewalInvoiceEnabled: boolean(capabilities.renewalInvoiceEnabled),
       maxApplyAttempts: integer(capabilities.maxApplyAttempts), maxReceiptAttempts: integer(capabilities.maxReceiptAttempts) },
     options: {
       plans: rows(options.plans, p => ({ id: string(p.id), planCode: string(p.planCode), name: string(p.name),

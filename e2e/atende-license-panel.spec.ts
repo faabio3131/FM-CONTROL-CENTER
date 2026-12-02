@@ -212,3 +212,43 @@ test("expõe e copia somente referências canônicas para provisionar o receptor
   expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1)).toBe(false);
   expect(errors).toEqual([]);
 });
+
+test("C06 prepara fatura de renovacao com previa e recupera a mesma operacao apos resposta perdida", async ({ page }) => {
+  const view = licenseUiFixture();
+  view.capabilities.renewalInvoiceEnabled = true;
+  const hash = "a".repeat(64);
+  view.commands = [{ ...uiCommand("delivered"),
+    receipt: { revision: 1, applied_at: view.asOf, projection_sha256: hash },
+    current_projection: { revision: 1, projection_sha256: hash, integrity: "CONSISTENT" } }];
+  view.decisions = [{ ...uiDecision(), proof_state: "verified", proof_outcome: "settled_verified" }];
+  const writes: { key: string | undefined; body: Record<string, unknown> }[] = [];
+  const errors = await mount(page, view, { post: async (route, body) => {
+    expect(new URL(route.request().url()).pathname).toBe("/api/billing/products/" + uiId(1) + "/prepare");
+    writes.push({ key: route.request().headers()["x-idempotency-key"], body });
+    if (writes.length === 1) return route.fulfill({ status: 503, json: { error: "uncertain" } });
+    await route.fulfill({ status: 200, json: { productId: uiId(1), externalTenantId: "tenant-ui",
+      subscriptionId: uiId(10), planCode: "BASIC_MONTHLY", amountMinor: 19900, currency: "BRL",
+      invoiceId: uiId(44), idempotentReplay: true, invoiceStatus: "pending" } });
+  } });
+  await page.getByLabel("Assinatura com licença confirmada").selectOption(uiId(13));
+  await page.getByLabel("Fim exclusivo da renovação (UTC)").fill("2027-02-01T12:00");
+  await page.getByLabel("Referência da aprovação da renovação").fill("approval/renewal-test");
+  await page.getByRole("button", { name: "Revisar fatura de renovação" }).click();
+  await expect(page.getByText("Revisão esperada", { exact: true })).toBeVisible();
+  expect(writes).toHaveLength(0);
+  await page.getByLabel("Senha FM para renovar").fill("test-only-password");
+  await page.getByRole("button", { name: "Confirmar preparação da fatura" }).click();
+  await expect(page.getByRole("button", { name: "Repetir mesma preparação" })).toBeVisible();
+  expect(writes).toHaveLength(1);
+  await expect(page.getByLabel("Senha FM para renovar")).toHaveValue("");
+  await page.getByLabel("Senha FM para renovar").fill("test-only-password");
+  await page.getByRole("button", { name: "Repetir mesma preparação" }).click();
+  await expect(page.getByText("Fatura localizada:", { exact: false })).toBeVisible();
+  expect(writes).toHaveLength(2);
+  expect(writes[0].key).toBeTruthy();
+  expect(writes[1]).toEqual(writes[0]);
+  expect(writes[0].body).toEqual({ externalTenantId: "tenant-ui", planCode: "BASIC_MONTHLY",
+    renewal: { expectedRevision: 1, periodStart: "2027-01-01T12:00:00.000Z", periodEnd: "2027-02-01T12:00:00.000Z",
+      approvalReference: "approval/renewal-test" }, password: "test-only-password" });
+  expect(errors).toEqual([]);
+});
