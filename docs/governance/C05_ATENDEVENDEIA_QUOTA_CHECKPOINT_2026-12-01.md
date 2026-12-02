@@ -7,3 +7,6 @@ Primeira qualificação HTTPS real + Firestore + PostgreSQL do Command (22fc80f)
 
 ## Candidata após typecheck
 Atende 744e2a8bb5392bfa5a7676c2c13ce58c6c9a62a9 corrige tipagem do enum e parâmetro de compatibilidade após CI 46740790994 (audit passou; typecheck falhou). Registro de fonte nova possui opt-in explícito C05, sem ativar fonte já existente. Fonte existente exige alteração governada da configuração e binding privado, somente em homologação autorizada. CI final de ambos permanece gate.
+
+## Checkpoint 02/12/2026
+Command 772c67d: cinco workflows SUCCESS. Atende 744e2a8: CI 46741202303 falhou na expectativa do array de métricas do teste Firestore, corrigida no SHA 24caea048b1252a96c7da75e1fa9d23330b3fdaa (teste/documentação apenas). Repin para nova CI. C05 não mergeada, não certificada; C06 segue bloqueada.
