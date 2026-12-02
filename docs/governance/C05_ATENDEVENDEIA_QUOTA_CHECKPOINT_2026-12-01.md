@@ -10,3 +10,6 @@ Atende 744e2a8bb5392bfa5a7676c2c13ce58c6c9a62a9 corrige tipagem do enum e parâm
 
 ## Checkpoint 02/12/2026
 Command 772c67d: cinco workflows SUCCESS. Atende 744e2a8: CI 46741202303 falhou na expectativa do array de métricas do teste Firestore, corrigida no SHA 24caea048b1252a96c7da75e1fa9d23330b3fdaa (teste/documentação apenas). Repin para nova CI. C05 não mergeada, não certificada; C06 segue bloqueada.
+
+## Reconciliação isolada — 02/12/2026
+Command 72547b0: cinco workflows SUCCESS. Atende 24caea0: CI 46801043815 passou leitura Firestore C08 e falhou em duas reconciliações C05 por contador deliberadamente corrompido de outro teste. Causa operacional corrigida em 671db24d26035f708aab291357242ae3e0e01056: quarentena durável por operação, preservação de contador, continuidade dos tenants íntegros, alerta persistente e exit não zero, sem reclassificar falha de infraestrutura como corrupção. Novo teste de regressão específico. Repin e CI integral exigidos; sem merge ou deploy.
