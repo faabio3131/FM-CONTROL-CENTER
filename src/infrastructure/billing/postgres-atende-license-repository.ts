@@ -7,7 +7,7 @@ import {
   type AtendeMappingInput, type AtendePrepareInput, type NativeLicenseSource,
 } from "@/domain/billing/atende-native-license";
 import {
-  COMMAND_LICENSE_APPLY_SCHEMA, commandLicenseCanonicalJson, commandLicenseSha256, licenseId,
+  COMMAND_LICENSE_APPLY_SCHEMA, COMMAND_LICENSE_RENEW_SCHEMA, commandLicenseCanonicalJson, commandLicenseSha256, licenseId,
   parseCommandLicenseApplyBody, sameCommandLicenseScope, type CommandLicenseApplyRequest, type CommandLicenseResult,
   type CommandLicensePlanCode,
 } from "@/domain/integration/atendevendeia-license-contract";
@@ -207,6 +207,11 @@ export class PostgresAtendeLicenseRepository {
       await this.audit(tx, context, "mapping_published", row.id); return row;
     });
   }
+  private async assertRenewalPredecessor(tx:PoolClient,context:TenantContext,b:BindingRow):Promise<void>{
+    if(b.last_revision<1||!b.projection_sha256||b.review_required)deny("renewal_existing_license_required");
+    const prior=(await tx.query<AtendeOutboxRow>(`SELECT * FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND product_id=$2 AND license_id=$3 AND revision=$4 FOR UPDATE`,[context.tenantId,b.product_id,b.id,b.last_revision])).rows;
+    if(prior.length!==1||prior[0].state!=="delivered"||prior[0].review_required||prior[0].receipt?.projection_sha256!==b.projection_sha256||!await this.settlementUnchanged(tx,context,prior[0]))deny("renewal_predecessor_review_required");
+  }
   async prepare(context: TenantContext, productId: string, input: AtendePrepareInput, now: Date): Promise<DecisionRow> {
     return this.tx(async tx => {
       await this.lock(tx, context.tenantId, productId);
@@ -235,7 +240,11 @@ export class PostgresAtendeLicenseRepository {
         LEFT JOIN fmcc_atende_native_license_outbox o ON o.tenant_id=d.tenant_id AND o.id=d.command_id
         WHERE d.tenant_id=$1 AND d.license_id=$2 AND (o.id IS NULL OR o.state<>'delivered' OR o.review_required IS NOT NULL) LIMIT 1`, [context.tenantId, binding.id]);
       if (unresolved.rowCount) deny("prior_command_unresolved");
-      const period = projectAtendePaidPeriod({ paidStart: input.periodStart, paidEnd: input.periodEnd,
+      if(input.lifecycleOperation==="RENEW"){
+        if(c.subscription_status!=="active"||!c.invoice_period_end||c.invoice_period_end.toISOString()!==input.periodEnd)deny("renewal_terms_invalid");
+        await this.assertRenewalPredecessor(tx,context,binding);
+      }
+      const period = projectAtendePaidPeriod({ renewal:input.lifecycleOperation==="RENEW",paidStart: input.periodStart, paidEnd: input.periodEnd,
         lastRevision: binding.last_revision, currentStart: iso(binding.period_start), currentEnd: iso(binding.period_end) }, now);
       const terms: DecisionTerms = { ...input, expectedRevision: binding.last_revision,
         expectedFingerprint: binding.last_revision === 0 ? input.expectedProjectionSha256 : binding.projection_sha256,
@@ -291,10 +300,11 @@ export class PostgresAtendeLicenseRepository {
       const existing = (await tx.query<AtendeOutboxRow>("SELECT * FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND id=$2 FOR UPDATE", [context.tenantId, d.command_id])).rows[0];
       if (!existing) {
         if (b.last_revision !== d.terms.expectedRevision || b.review_required) deny("revision_changed");
-        projectAtendePaidPeriod({ paidStart: d.terms.periodStart, paidEnd: d.terms.periodEnd,
+        if(d.terms.lifecycleOperation==="RENEW")await this.assertRenewalPredecessor(tx,context,b);
+        projectAtendePaidPeriod({ renewal:d.terms.lifecycleOperation==="RENEW",paidStart: d.terms.periodStart, paidEnd: d.terms.periodEnd,
           lastRevision: b.last_revision, currentStart: iso(b.period_start), currentEnd: iso(b.period_end) }, now);
         const request: CommandLicenseApplyRequest = {
-          schema_version: COMMAND_LICENSE_APPLY_SCHEMA, product_code: "ATENDEVENDEIA", command_id: d.command_id,
+          schema_version: d.terms.lifecycleOperation==="RENEW"?COMMAND_LICENSE_RENEW_SCHEMA:COMMAND_LICENSE_APPLY_SCHEMA, product_code: "ATENDEVENDEIA", command_id: d.command_id,
           scope: { command_tenant_id: context.tenantId, command_product_id: d.product_id, command_source_id: b.source_id,
             command_customer_id: b.customer_id, customer_binding_id: b.customer_binding_id,
             command_subscription_id: b.subscription_id, local_tenant_id: b.local_tenant_id },
@@ -345,7 +355,8 @@ export class PostgresAtendeLicenseRepository {
         now.getTime() < d.verified_at.getTime() || now.getTime() - d.verified_at.getTime() > ATENDE_LICENSE_PROOF_TTL_MS ||
         financialFingerprint(c) !== d.canonical_snapshot_hash) deny("fresh_settlement_required");
       if (b.last_revision !== d.terms.expectedRevision || b.review_required) deny("revision_changed");
-      projectAtendePaidPeriod({ paidStart: d.terms.periodStart, paidEnd: d.terms.periodEnd,
+      if(d.terms.lifecycleOperation==="RENEW")await this.assertRenewalPredecessor(tx,context,b);
+      projectAtendePaidPeriod({ renewal:d.terms.lifecycleOperation==="RENEW",paidStart: d.terms.periodStart, paidEnd: d.terms.periodEnd,
         lastRevision: b.last_revision, currentStart: iso(b.period_start), currentEnd: iso(b.period_end) }, now);
     }
     return c.source;

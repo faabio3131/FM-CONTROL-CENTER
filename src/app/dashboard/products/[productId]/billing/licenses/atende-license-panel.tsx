@@ -32,6 +32,7 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
   const [invoiceId, setInvoiceId] = useState(""), [mappingId, setMappingId] = useState(""), [sourceId, setSourceId] = useState("");
   const [periodStart, setPeriodStart] = useState(""), [periodEnd, setPeriodEnd] = useState("");
   const [termsApproval, setTermsApproval] = useState("");
+  const [renew, setRenew] = useState(false);
   const [adopt, setAdopt] = useState(false), [adoptionId, setAdoptionId] = useState("");
   const [adoptionVersion, setAdoptionVersion] = useState(""), [projectionHash, setProjectionHash] = useState("");
   const reviewHeading = useRef<HTMLHeadingElement>(null), inFlight = useRef(false);
@@ -108,6 +109,7 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
       { label: "Período pago aprovado", value: `${dateLabel(input.periodStart)} até ${dateLabel(input.periodEnd)} (fim exclusivo)` },
       { label: "Pagador Asaas aprovado", value: input.providerCustomerRef },
       { label: "Referência da aprovação", value: input.sourceRef },
+      { label: "Operação contratual", value: input.lifecycleOperation==="RENEW"?"Renovação paga C06 do mesmo vínculo":"Concessão/extensão C04" },
       { label: "Assinatura local", value: input.adoptionReference ? `Adoção ${input.adoptionReference.adoption_id} · versão ${input.adoptionReference.version}` : "Nova concessão ou extensão de vínculo Command existente" },
       { label: "Operação", value: input.operationId },
     ];
@@ -116,11 +118,12 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
     event.preventDefault();
     const start = utcInput(periodStart), end = invoice?.periodEnd ?? utcInput(periodEnd);
     const mapping = invoiceMappings.find(m => m.id === mappingId), source = view?.options.sources.find(s => s.id === sourceId);
-    if (!invoice || invoice.decisionId || !payer || !mapping || !source || !start || !end || start >= end) {
+    if (!invoice || invoice.decisionId || !payer || !mapping || !source || !start || !end || start >= end || (renew&&(adopt||!invoice.periodEnd))) {
       setFeedback({ tone: "error", text: "Selecione fatura, vínculo e fonte válidos. Confira o início e o fim exclusivo do período em UTC." }); return;
     }
     const input: AtendePrepareInput = { operationId: crypto.randomUUID(), invoiceId: invoice.id, sourceId: source.id,
       mappingId: mapping.id, periodStart: start, periodEnd: end, providerCustomerRef: payer, sourceRef: termsApproval,
+      ...(renew?{lifecycleOperation:"RENEW" as const}:{}),
       expectedProjectionSha256: adopt ? projectionHash : null,
       adoptionReference: adopt ? { adoption_id: adoptionId, version: Number(adoptionVersion) } : null };
     openReview({ action: "prepare", input }, "Revisar preparação da licença", prepareDetails(input));
@@ -155,7 +158,7 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
           setFeedback({ tone: "success", text: "Vínculo de oferta publicado. Os direitos ficam associados à versão aprovada do catálogo." });
         } else if (current.request.action === "prepare") {
           setRecoveryInput(null); setInvoiceId(""); setMappingId(""); setTermsApproval("");
-          setPeriodStart(""); setPeriodEnd(""); setAdopt(false); setAdoptionId(""); setAdoptionVersion(""); setProjectionHash("");
+          setPeriodStart(""); setPeriodEnd(""); setRenew(false); setAdopt(false); setAdoptionId(""); setAdoptionVersion(""); setProjectionHash("");
           setFeedback({ tone: "success", text: "Termos preparados. A decisão aguarda verificação do pagamento antes da entrega." });
         } else if (current.request.action === "verify_and_queue") {
           setFeedback(result.state === "pending" ? { tone: "success", text: "Pagamento verificado e entrega admitida. Acompanhe o comando na fila de licenças." }
@@ -289,6 +292,8 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
         {canWrite ? <form onSubmit={reviewPreparation}>
           <fieldset className={styles.fields} disabled={locked || !!recoveryInput || !view.options.sources.length || !view.options.invoices.length}>
             <legend className={styles.legend}>Dados da preparação</legend>
+            <label className={styles.check}><input type="checkbox" checked={renew} onChange={e=>{setRenew(e.target.checked);if(e.target.checked)setAdopt(false);}} />Renovação paga do mesmo vínculo (C06)</label>
+            {renew?<p>Exige fatura com fim de período cadastrado, período contíguo e licença anterior comprovada. Não reativa assinatura suspensa ou cancelada.</p>:null}
             <label>Fatura cadastrada<select required value={invoiceId} onChange={e => {
               const next = view.options.invoices.find(i => i.id === e.target.value);
               setInvoiceId(e.target.value); setMappingId("");
@@ -320,7 +325,7 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
           </div> : null}
           <fieldset className={styles.adoption} disabled={locked || !!recoveryInput}>
             <legend>Assinatura local existente</legend>
-            <label className={styles.check}><input type="checkbox" checked={adopt} onChange={e => setAdopt(e.target.checked)} />Usar adoção específica já aprovada no AtendeVendeIA</label>
+            <label className={styles.check}><input type="checkbox" checked={adopt} disabled={renew} onChange={e => setAdopt(e.target.checked)} />Usar adoção específica já aprovada no AtendeVendeIA</label>
             {adopt ? <div className={styles.fields}>
               <label>Identificador da adoção aprovada<input required value={adoptionId} pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,127}" maxLength={128} onChange={e => setAdoptionId(e.target.value)} /></label>
               <label>Versão da aprovação de adoção<input type="number" min="1" step="1" required value={adoptionVersion} onChange={e => setAdoptionVersion(e.target.value)} /></label>

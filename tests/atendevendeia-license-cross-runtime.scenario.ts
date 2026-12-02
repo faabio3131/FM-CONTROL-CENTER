@@ -87,10 +87,10 @@ async function fixture(legacy=false):Promise<Fixture>{
 }
 async function outbox(id:string){return (await pool.query('SELECT * FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND id=$2',[tenant,id])).rows[0];}
 async function source():Promise<NativeLicenseSource>{return (await pool.query('SELECT * FROM fmcc_source_definition WHERE tenant_id=$1 AND id=$2',[tenant,sourceId])).rows[0];}
-async function queued(f:Fixture,authorize=true,adopt=true){
+async function queued(f:Fixture,authorize=true,adopt=true,renew=false){
  const input:AtendePrepareInput={operationId:randomUUID(),invoiceId:f.invoiceId,sourceId,mappingId,periodStart:f.start,periodEnd:f.end,
   providerCustomerRef:f.payer,sourceRef:'contract:synthetic-C04',expectedProjectionSha256:f.legacy?commandLicenseSha256(commandLicenseCanonicalJson(f.legacy)):null,
-  adoptionReference:f.legacy?{adoption_id:'adopt_'+randomUUID(),version:1}:null};
+  adoptionReference:f.legacy?{adoption_id:'adopt_'+randomUUID(),version:1}:null,...(renew?{lifecycleOperation:'RENEW' as const}:{})};
  const decision=await service().prepare(context,proof(),productId,input);
  const outcome=await service().verifyAndQueue(context,proof(),productId,decision.id);expect(outcome.state).toBe('pending');expect(outcome.commandId).not.toBeNull();
  const commandId=outcome.commandId!,row=await outbox(commandId),request=parseCommandLicenseApplyBody(Buffer.from(row.body));
@@ -217,6 +217,17 @@ describe('C04 actual Command sender ↔ Atende HTTPS + PostgreSQL + Firestore',(
   const before=await snapshot(f);expect(before.state).toMatchObject({revision:2});expect(before.receipts).toHaveLength(2);
   expect(await service().reconcile(context,proof(),productId,first.commandId)).toMatchObject({state:'delivered',reviewRequired:null});
   expect((await snapshot(f)).subscription).toEqual(before.subscription);
+ });
+ it('C06 explicit renewal uses the same signed receipt and revision across PostgreSQL and Firestore',async()=>{
+  const f=await fixture(),first=await queued(f);await service().dispatch(context,proof(),productId,first.commandId);
+  const next=await newInvoice({...f,start:f.end,end:new Date(Date.parse(f.end)+30*86400000).toISOString()});
+  await pool.query("UPDATE fmcc_billing_invoice SET period_end=$3 WHERE tenant_id=$1 AND id=$2",[tenant,next.invoiceId,next.end]);
+  const q=await queued(next,false,false,true);
+  expect(q.request).toMatchObject({schema_version:'atendevendeia.command.license.renew.v1',revision:2,expected_revision:1});
+  expect(await service().dispatch(context,proof(),productId,q.commandId)).toMatchObject({state:'delivered',reviewRequired:null});
+  const applied=await snapshot(f);expect(applied.subscription).toMatchObject({periodEnd:next.end,status:'ACTIVE'});expect(applied.receipts).toHaveLength(2);
+  expect(await service().reconcile(context,proof(),productId,q.commandId)).toMatchObject({state:'delivered',reviewRequired:null});
+  expect((await snapshot(f)).subscription).toEqual(applied.subscription);
  });
  it('preserves application evidence while marking a refund that occurs during actual delivery',async()=>{
   const f=await fixture(),q=await queued(f);

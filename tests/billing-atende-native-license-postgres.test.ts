@@ -386,6 +386,22 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
     await expect(service(delivering, paid, () => expired).prepare(context, lateProof, productId,
       { ...terms(next), periodStart: "2027-02-01T00:00:00.000Z", periodEnd: "2027-04-01T00:00:00.000Z" })).rejects.toThrow("same_plan_active_extension_required");
   });
+  it("C06 renews after natural expiration with one frozen command, rejects refund of prior settlement",async()=>{
+    const f=await fixture(),first=await queued(f);await service().dispatch(context,proof,productId,first.commandId);
+    const next=await nextInvoice(f),end="2027-02-01T00:00:00.000Z",at=new Date("2027-01-02T00:00:00.000Z"),lateProof={...proof,verifiedAt:at};
+    await pool.query("UPDATE fmcc_billing_invoice SET period_end=$3 WHERE tenant_id=$1 AND id=$2",[tenant,next.invoiceId,end]);
+    const input:AtendePrepareInput={...terms(next),periodStart:"2027-01-01T00:00:00.000Z",periodEnd:end,lifecycleOperation:"RENEW"};
+    const svc=service(delivering,paid,()=>at);
+    await pool.query("UPDATE fmcc_billing_provider_payment SET status='refunded' WHERE tenant_id=$1 AND invoice_id=$2",[tenant,f.invoiceId]);
+    await expect(svc.prepare(context,lateProof,productId,input)).rejects.toThrow("renewal_predecessor_review_required");
+    await pool.query("UPDATE fmcc_billing_provider_payment SET status='received' WHERE tenant_id=$1 AND invoice_id=$2",[tenant,f.invoiceId]);
+    const [a,b]=await Promise.all([svc.prepare(context,lateProof,productId,input),svc.prepare(context,lateProof,productId,input)]);
+    expect(a.id).toBe(b.id);
+    const q=await svc.verifyAndQueue(context,lateProof,productId,a.id);
+    const frozen=await outbox(q.commandId!);expect(JSON.parse(frozen.body)).toMatchObject({schema_version:"atendevendeia.command.license.renew.v1",revision:2,expected_revision:1,period_end:end});
+    expect(await svc.dispatch(context,lateProof,productId,q.commandId!)).toMatchObject({state:"delivered",reviewRequired:null});
+    expect((await pool.query("SELECT last_revision FROM fmcc_atende_native_license_binding WHERE id=$1",[frozen.license_id])).rows[0].last_revision).toBe(2);
+  });
   it("kills dispatch and preflight after source revocation, fresh-proof expiry or disabled flags", async () => {
     const f = await fixture(), q = await queued(f);
     await pool.query("UPDATE fmcc_source_definition SET status='revoked' WHERE id=$1", [sourceId]);

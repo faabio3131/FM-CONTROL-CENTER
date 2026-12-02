@@ -63,3 +63,7 @@ dependências específicas, sem equivalência automática com o Assistant antigo
 
 PRs: https://github.com/faabio3131/FM-CONTROL-CENTER/pull/90 ; /pull/91 ; https://github.com/faabio3131/fm-ai-platform/pull/230 ; https://github.com/faabio3131/-FM-Assistant-Base/pull/1.
 Arquivos do repo: src/infrastructure/db/billing-schema.ts; src/app/dashboard/subscriptions/page.tsx; docs/IRON_D11_OPERATIONAL_PREFLIGHT_2026-10-14.md. Documentos fundacionais do projeto e System Design continuam soberanos em seus escopos. Decisão posterior: Core cognitivo **vertical próprio** por SaaS; não copiar Core do Kordena.
+
+
+## Checkpoint C06 — 02/12/2026
+C05 certificada 197/197 etapas pós-merge. C06 autorizada e em construção: [checkpoint nativo](C06_ATENDEVENDEIA_LIFECYCLE_CHECKPOINT_2026-12-02.md). Renovação paga explícita em candidata, demais transições e jobs pendentes; não marcar C06 concluída antes dos gates integrais. C07 permanece bloqueada.

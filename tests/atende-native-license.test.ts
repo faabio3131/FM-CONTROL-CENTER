@@ -84,6 +84,15 @@ describe("native Atende C04 domain and transport", () => {
     expect(() => parseAtendePrepare({ ...terms, periodStart: undefined })).toThrow();
     expect(() => parseAtendePrepare({ ...terms, expectedProjectionSha256: "a".repeat(64) })).toThrow();
   });
+  it("requires explicit C06 renewal, preserves strict C04 expiry and rejects gaps",()=>{
+    const input={paidStart:"2027-01-01T00:00:00.000Z",paidEnd:"2027-02-01T00:00:00.000Z",lastRevision:1,currentStart:"2026-12-01T00:00:00.000Z",currentEnd:"2027-01-01T00:00:00.000Z"};
+    const at=new Date(input.currentEnd);
+    expect(()=>projectAtendePaidPeriod(input,at)).toThrow("same_plan_active_extension_required");
+    expect(projectAtendePaidPeriod({...input,renewal:true},at)).toEqual({start:input.currentStart,end:input.paidEnd});
+    expect(()=>projectAtendePaidPeriod({...input,renewal:true,paidStart:"2027-01-02T00:00:00.000Z"},at)).toThrow();
+    expect(()=>projectAtendePaidPeriod({...input,renewal:true},new Date(input.paidEnd))).toThrow();
+    expect(()=>projectAtendePaidPeriod({...input,renewal:true,lastRevision:0},at)).toThrow("renewal_existing_license_required");
+  });
   it("allows initial active period and contiguous same-plan extension, with no implicit grace/reactivation", () => {
     expect(projectAtendePaidPeriod({ paidStart: apply.period_start, paidEnd: apply.period_end,
       lastRevision: 0, currentStart: null, currentEnd: null }, now)).toEqual({ start: apply.period_start, end: apply.period_end });
