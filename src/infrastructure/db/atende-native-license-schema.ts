@@ -36,7 +36,7 @@ export const atendeNativeLicenseBindings = pgTable("fmcc_atende_native_license_b
   uniqueIndex("fmcc_atende_native_binding_local_tenant_uq").on(t.tenantId, t.productId, t.localTenantId),
   foreignKey({ name: "fmcc_atende_native_binding_mapping_fk", columns: [t.tenantId, t.productId, t.mappingId], foreignColumns: [atendeNativeLicenseMappings.tenantId, atendeNativeLicenseMappings.productId, atendeNativeLicenseMappings.id] }),
   check("fmcc_atende_native_binding_revision_ck", sql`${t.lastRevision} >= 0`),
-  check("fmcc_atende_native_binding_status_ck", sql`${t.lifecycleStatus} in ('ACTIVE','CANCELLED')`),
+  check("fmcc_atende_native_binding_status_ck", sql`${t.lifecycleStatus} in ('ACTIVE','CANCELLED','PAST_DUE')`),
 ]);
 export const atendeNativeLicenseDecisions = pgTable("fmcc_atende_native_license_decision", {
   id: uuid("id").defaultRandom().primaryKey(), tenantId: text("tenant_id").notNull(), productId: uuid("product_id").notNull(),
@@ -50,12 +50,12 @@ export const atendeNativeLicenseDecisions = pgTable("fmcc_atende_native_license_
   actorId: text("actor_id").notNull(), createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, t => [
   uniqueIndex("fmcc_atende_native_decision_scope_uq").on(t.tenantId, t.productId, t.id),
-  uniqueIndex("fmcc_atende_native_decision_invoice_uq").on(t.tenantId, t.invoiceId),
+  uniqueIndex("fmcc_atende_native_decision_invoice_uq").on(t.tenantId, t.invoiceId,t.operationKind),
   uniqueIndex("fmcc_atende_native_decision_operation_uq").on(t.tenantId, t.operationId),
   uniqueIndex("fmcc_atende_native_decision_command_uq").on(t.tenantId, t.commandId),
   foreignKey({ name: "fmcc_atende_native_decision_license_fk", columns: [t.tenantId, t.productId, t.licenseId], foreignColumns: [atendeNativeLicenseBindings.tenantId, atendeNativeLicenseBindings.productId, atendeNativeLicenseBindings.id] }),
   foreignKey({ name: "fmcc_atende_native_decision_invoice_fk", columns: [t.tenantId, t.invoiceId], foreignColumns: [billingInvoices.tenantId, billingInvoices.id] }),
-  check("fmcc_atende_native_decision_kind_ck", sql`(${t.operationKind}='GRANT' AND ${t.invoiceId} IS NOT NULL) OR (${t.operationKind}='CANCEL' AND ${t.invoiceId} IS NULL)`),
+  check("fmcc_atende_native_decision_kind_ck", sql`(${t.operationKind} in ('GRANT','SUSPEND') AND ${t.invoiceId} IS NOT NULL) OR (${t.operationKind}='CANCEL' AND ${t.invoiceId} IS NULL)`),
   check("fmcc_atende_native_decision_state_ck", sql`${t.proofState} in ('prepared','checking','verified','needs_attention')`),
 ]);
 export const atendeNativeLicenseOutbox = pgTable("fmcc_atende_native_license_outbox", {
@@ -72,11 +72,11 @@ export const atendeNativeLicenseOutbox = pgTable("fmcc_atende_native_license_out
   lastError: text("last_error"), createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   deliveredAt: timestamp("delivered_at", { withTimezone: true }),
 }, t => [
-  uniqueIndex("fmcc_atende_native_outbox_invoice_uq").on(t.tenantId, t.invoiceId),
+  uniqueIndex("fmcc_atende_native_outbox_invoice_uq").on(t.tenantId, t.invoiceId,t.operationKind),
   uniqueIndex("fmcc_atende_native_outbox_revision_uq").on(t.tenantId, t.licenseId, t.revision),
   foreignKey({ name: "fmcc_atende_native_outbox_decision_fk", columns: [t.tenantId, t.productId, t.decisionId], foreignColumns: [atendeNativeLicenseDecisions.tenantId, atendeNativeLicenseDecisions.productId, atendeNativeLicenseDecisions.id] }),
   index("fmcc_atende_native_outbox_claim_idx").on(t.tenantId, t.state, t.createdAt),
-  check("fmcc_atende_native_outbox_kind_ck", sql`(${t.operationKind}='GRANT' AND ${t.invoiceId} IS NOT NULL) OR (${t.operationKind}='CANCEL' AND ${t.invoiceId} IS NULL)`),
+  check("fmcc_atende_native_outbox_kind_ck", sql`(${t.operationKind} in ('GRANT','SUSPEND') AND ${t.invoiceId} IS NOT NULL) OR (${t.operationKind}='CANCEL' AND ${t.invoiceId} IS NULL)`),
   check("fmcc_atende_native_outbox_state_ck", sql`${t.state} in ('pending','processing','unknown','delivered','blocked')`),
   check("fmcc_atende_native_outbox_revision_ck", sql`${t.revision}>0 AND ${t.attempts}=${t.applyAttempts}+${t.readbackAttempts} AND ${t.applyAttempts}>=0 AND ${t.applyAttempts}<=3 AND ${t.readbackAttempts}>=0 AND ${t.readbackAttempts}<=12`),
 ]);

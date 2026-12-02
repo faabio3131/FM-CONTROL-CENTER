@@ -6,7 +6,7 @@ import { ATENDE_LICENSE_MAX_APPLY_ATTEMPTS, ATENDE_LICENSE_MAX_RECEIPT_ATTEMPTS 
 import type { AtendeLicenseTransportPort } from "@/infrastructure/integration/atendevendeia-license-transport";
 import type { PostgresAtendeLicenseRepository } from "@/infrastructure/billing/postgres-atende-license-repository";
 import type { AtendePaymentReadbackPort } from "@/domain/billing/atende-payment-readback";
-import { parseAtendeSuspendPolicy, parseAtendeSuspendDue } from "@/domain/billing/atende-native-suspension";
+import { parseAtendeSuspendPolicy, parseAtendeSuspendDue, parseAtendeSuspension } from "@/domain/billing/atende-native-suspension";
 import { parseAtendeCancellation, parseAtendeCancellationPolicy } from "@/domain/billing/atende-native-lifecycle";
 import { COMMAND_LICENSE_TRANSITION_SCHEMA } from "@/domain/integration/atendevendeia-license-contract";
 
@@ -26,6 +26,7 @@ export class AtendeNativeLicenseService {
         verificationEnabled: this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED === "true",
         workerEnabled: this.env.FMCC_ATENDEVENDEIA_LICENSE_WORKER_ENABLED === "true", renewalInvoiceEnabled: this.env.FMCC_ATENDEVENDEIA_RENEWAL_INVOICE_ENABLED === "true",
         cancellationEnabled: this.env.FMCC_ATENDEVENDEIA_CANCELLATION_ENABLED === "true",
+        suspensionEnabled: this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED === "true",
         maxApplyAttempts: ATENDE_LICENSE_MAX_APPLY_ATTEMPTS, maxReceiptAttempts: ATENDE_LICENSE_MAX_RECEIPT_ATTEMPTS } };
   }
   async publishMapping(context: TenantContext, proof: StepUpProof, productId: string, input: unknown) {
@@ -38,13 +39,31 @@ export class AtendeNativeLicenseService {
   }
   async publishSuspendPolicy(context:TenantContext,proof:StepUpProof,productId:string,input:unknown) {
     this.authority(context,productId,proof);
-    if(this.env.FMCC_ATENDEVENDAIA_SUSPENSION_ENABLED!=="true")deny("suspension_disabled",503);
+    if(this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED!=="true")deny("suspension_disabled",503);
     return this.repository.publishSuspendPolicy(context,productId,parseAtendeSuspendPolicy(input));
   }
   async publishSuspendDue(context:TenantContext,proof:StepUpProof,productId:string,input:unknown) {
     this.authority(context,productId,proof);
-    if(this.env.FMCC_ATENDEVENDAIA_SUSPENSION_ENABLED!=="true")deny("suspension_disabled",503);
+    if(this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED!=="true")deny("suspension_disabled",503);
     return this.repository.publishSuspendDue(context,productId,parseAtendeSuspendDue(input));
+  }
+  async requestSuspension(context:TenantContext,proof:StepUpProof,productId:string,input:unknown) {
+    this.authority(context,productId,proof);
+    if(this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED!=="true")deny("suspension_disabled",503);
+    if(this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED!=="true")deny("payment_readback_disabled",503);
+    const admission=await this.repository.claimSuspension(context,productId,parseAtendeSuspension(input),this.clock());
+    if(admission.result)return admission.result;
+    const claim=admission.claim,c=claim.canonical;
+    let outcome="needs_attention",timer:ReturnType<typeof setTimeout>|undefined;
+    try{
+      outcome=await Promise.race([this.payments.read({tenantId:context.tenantId,gatewayAccountId:c.gateway_account_id,
+        provider:"asaas",environment:c.gateway_environment,secretRef:c.gateway_secret_ref},{paymentId:c.payment_id,
+        invoiceId:c.invoice_id,providerCustomerRef:c.provider_customer_ref,amountMinor:Number(c.invoice_amount),currency:c.currency,dueDate:claim.dueDate}),
+        new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error("readback_deadline")),10000);})]);
+    }catch{outcome="needs_attention";}finally{if(timer)clearTimeout(timer);}
+    try{this.authority(context,productId,proof);}catch{outcome="needs_attention";}
+    if(this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED!=="true"||this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED!=="true")outcome="needs_attention";
+    return this.repository.completeSuspension(context,claim,outcome,this.clock());
   }
   async publishCancellationPolicy(context: TenantContext, proof: StepUpProof, productId: string, input: unknown) {
     this.authority(context,productId,proof);
@@ -87,9 +106,9 @@ export class AtendeNativeLicenseService {
   private async deliver(context: TenantContext, productId: string, commandId: string, kind: "apply" | "receipt", retryExact = false) {
     if (this.env.FMCC_ATENDEVENDEIA_LICENSE_ENABLED !== "true") deny("sender_disabled", 503);
     let claim;
-    try { claim = await this.repository.claimDelivery(context, productId, commandId, kind, this.clock(), retryExact, this.env.FMCC_ATENDEVENDEIA_CANCELLATION_ENABLED==="true"); }
+    try { claim = await this.repository.claimDelivery(context, productId, commandId, kind, this.clock(), retryExact, this.env.FMCC_ATENDEVENDEIA_CANCELLATION_ENABLED==="true",this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED==="true"); }
     catch (error) {
-      if (kind === "apply" && error instanceof AtendeLicenseDenied && !["apply_backoff_required","transition_not_due","cancellation_disabled"].includes(error.code))
+      if (kind === "apply" && error instanceof AtendeLicenseDenied && !["apply_backoff_required","transition_not_due","cancellation_disabled","suspension_disabled","suspension_reconciliation_required"].includes(error.code))
         await this.repository.blockBeforeDelivery(context, productId, commandId, error.code);
       throw error;
     }
@@ -97,7 +116,10 @@ export class AtendeNativeLicenseService {
     try {
       result = await this.transport.exchange(kind, claim.source, claim.outbox.body, async (postIO = false) => {
         if (this.env.FMCC_ATENDEVENDEIA_LICENSE_ENABLED !== "true") deny("sender_disabled", 503);
-        if(kind==="apply"&&!postIO&&claim.apply.schema_version===COMMAND_LICENSE_TRANSITION_SCHEMA&&this.env.FMCC_ATENDEVENDEIA_CANCELLATION_ENABLED!=="true")deny("cancellation_disabled",503);
+        if(kind==="apply"&&!postIO&&claim.apply.schema_version===COMMAND_LICENSE_TRANSITION_SCHEMA){
+          if(claim.apply.action==="CANCEL"&&this.env.FMCC_ATENDEVENDEIA_CANCELLATION_ENABLED!=="true")deny("cancellation_disabled",503);
+          if(claim.apply.action==="SUSPEND"&&this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED!=="true")deny("suspension_disabled",503);
+        }
         await this.repository.revalidateDelivery(context, claim, this.clock(), postIO);
       });
     } catch { /* No error response, timeout or failed post-I/O fence proves absence of commit. */ }
@@ -118,7 +140,7 @@ export class AtendeNativeLicenseService {
     const context: TenantContext = { tenantId, userId: "system-atende-license-worker", role: "owner", correlationId: randomUUID() };
     await this.repository.workerStarted(context);
     const results: { commandId: string; state: string }[] = [];
-    for (const item of await this.repository.pending(tenantId,10,this.clock(),this.env.FMCC_ATENDEVENDEIA_CANCELLATION_ENABLED==="true")) {
+    for (const item of await this.repository.pending(tenantId,10,this.clock(),this.env.FMCC_ATENDEVENDEIA_CANCELLATION_ENABLED==="true",this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED==="true")) {
       try { results.push(await this.deliver(context, item.productId, item.id, "apply")); }
       catch {
         let state = "unknown";

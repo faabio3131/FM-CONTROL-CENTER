@@ -532,7 +532,7 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
     const next=await nextInvoice(f);
     await pool.query("UPDATE fmcc_billing_invoice SET status='pending',period_end='2027-02-01T00:00:00Z' WHERE id=$1",[next.invoiceId]);
     await pool.query("UPDATE fmcc_billing_provider_payment SET status='pending' WHERE invoice_id=$1",[next.invoiceId]);
-    const svc=new AtendeNativeLicenseService(repository,paid,delivering,()=>now,{...env,FMCC_ATENDEVENDAIA_SUSPENSION_ENABLED:"true"});
+    const svc=new AtendeNativeLicenseService(repository,paid,delivering,()=>now,{...env,FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED:"true"});
     const policy={licenseId:b.id,policyId:"suspend_native",expectedVersion:0,enabled:true,approvalReference:"approval:calendar",
       calendar:{authority:"fm_governed_business_calendar",revision:"calendar-2027-01",timezone:"America/Sao_Paulo",validFrom:"2027-01-01",validThrough:"2027-02-01",holidays:[]}};
     const due={licenseId:b.id,invoiceId:next.invoiceId,expectedVersion:0,dueDate:"2027-01-01",approvalReference:"approval:due"};
@@ -547,6 +547,34 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
     expect((await svc.publishSuspendDue(context,proof,productId,{...due,expectedVersion:1,dueDate:"2027-01-02"})).version).toBe(2);
     await expect(pool.query("UPDATE fmcc_atende_native_suspend_due SET due_date='2027-01-03' WHERE tenant_id=$1 AND invoice_id=$2",[tenant,next.invoiceId])).rejects.toThrow("immutable");
     await expect(pool.query("UPDATE fmcc_atende_native_suspend_policy SET enabled=false WHERE tenant_id=$1 AND license_id=$2",[tenant,b.id])).rejects.toThrow("immutable");
+  });
+  it("C06 issues native SUSPEND only with fresh authenticated unpaid evidence and records the receipt",async()=>{
+    const f=await fixture(),initial=await queued(f);await service().dispatch(context,proof,productId,initial.commandId);
+    const b=(await pool.query("SELECT id FROM fmcc_atende_native_license_binding WHERE tenant_id=$1 AND subscription_id=$2",[tenant,f.subscriptionId])).rows[0];
+    const next=await nextInvoice(f);await pool.query("UPDATE fmcc_billing_invoice SET status='pending',period_end='2027-02-01T00:00:00Z' WHERE id=$1",[next.invoiceId]);
+    await pool.query("UPDATE fmcc_billing_provider_payment SET status='pending' WHERE invoice_id=$1",[next.invoiceId]);
+    let current=new Date("2027-01-06T03:00:00.000Z"),reads=0,paidNow=false;
+    const auth=()=>({userId:context.userId,verifiedAt:current});
+    const svc=new AtendeNativeLicenseService(repository,{read:async(_account,expected)=>{
+      reads++;expect(expected).toMatchObject({invoiceId:next.invoiceId,dueDate:"2027-01-01",paymentId:next.paymentId});return paidNow?"settled_verified":"unpaid_verified";
+    }},{exchange:async(_kind,_source,body,check)=>{await check();const answer=result(body);if(answer.receipt)answer.receipt.applied_at=current.toISOString();await check(true);return answer;}},()=>current,
+      {...env,FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED:"true"});
+    const policy=await svc.publishSuspendPolicy(context,auth(),productId,{licenseId:b.id,policyId:"suspend_native",expectedVersion:0,enabled:true,approvalReference:"approval:calendar",
+      calendar:{authority:"fm_governed_business_calendar",revision:"calendar-2027-01",timezone:"America/Sao_Paulo",validFrom:"2027-01-01",validThrough:"2027-02-01",holidays:[]}});
+    await svc.publishSuspendDue(context,auth(),productId,{licenseId:b.id,invoiceId:next.invoiceId,expectedVersion:0,dueDate:"2027-01-01",approvalReference:"approval:due"});
+    const input={operationId:randomUUID(),licenseId:b.id,invoiceId:next.invoiceId,expectedRevision:1,policyId:policy.policy_id,policyVersion:policy.version,approvalReference:"approval:suspension"};
+    current=new Date("2027-01-06T02:59:59.999Z");await expect(svc.requestSuspension(context,auth(),productId,input)).rejects.toThrow("suspension_not_due");expect(reads).toBe(0);
+    current=new Date("2027-01-07T03:00:00.000Z");paidNow=true;
+    expect((await svc.requestSuspension(context,auth(),productId,input)).state).toBe("needs_attention");
+    paidNow=false;const q=await svc.requestSuspension(context,auth(),productId,input);expect(q.state).toBe("pending");expect(q.commandId).not.toBeNull();
+    expect(await svc.requestSuspension(context,auth(),productId,input)).toEqual(q);expect(reads).toBe(2);
+    const command=await outbox(q.commandId!);expect(command.invoice_id).toBe(next.invoiceId);
+    expect(parseCommandLicenseMutationBody(Buffer.from(command.body))).toMatchObject({action:"SUSPEND",revision:2,financial_reference:{kind:"unpaid_verified",invoice_id:next.invoiceId}});
+    expect((await pool.query("SELECT lifecycle_status FROM fmcc_atende_native_license_binding WHERE id=$1",[b.id])).rows[0].lifecycle_status).toBe("ACTIVE");
+    expect(await svc.dispatch(context,auth(),productId,q.commandId!)).toMatchObject({state:"delivered",reviewRequired:null});
+    expect((await pool.query("SELECT status FROM fmcc_billing_subscription WHERE id=$1",[f.subscriptionId])).rows[0].status).toBe("past_due");
+    expect((await pool.query("SELECT lifecycle_status,last_revision FROM fmcc_atende_native_license_binding WHERE id=$1",[b.id])).rows[0]).toEqual({lifecycle_status:"PAST_DUE",last_revision:2});
+    expect(await svc.reconcile(context,auth(),productId,q.commandId!)).toMatchObject({state:"delivered",reviewRequired:null});
   });
   it("C06 schedules a contractual cancellation without a fake invoice and confirms it only on receipt",async()=>{
     const f=await fixture(),initial=await queued(f);await service().dispatch(context,proof,productId,initial.commandId);

@@ -8,6 +8,7 @@ import {AtendeNativeLicenseService} from '@/application/billing/atende-native-li
 import {PostgresAtendeLicenseRepository} from '@/infrastructure/billing/postgres-atende-license-repository';
 import {AsaasAtendePaymentReadOnlyClient} from '@/infrastructure/billing/asaas-atende-payment-readonly-client';
 import {AtendeLicenseTransport,ATENDE_LICENSE_SENDER_SCHEMA} from '@/infrastructure/integration/atendevendeia-license-transport';
+import {fmLocalCivilDate} from '@/domain/billing/vende-commercial-policy-v1';
 import {ATENDE_LICENSE_SECRET_REF,ATENDE_LICENSE_SOURCE_TYPE,type AtendePrepareInput,type NativeLicenseSource} from '@/domain/billing/atende-native-license';
 import {COMMAND_LICENSE_APPLY_SCHEMA,commandLicenseCanonicalJson,commandLicenseSha256,parseCommandLicenseApplyBody,
  type CommandLicenseApplyRequest} from '@/domain/integration/atendevendeia-license-contract';
@@ -28,14 +29,14 @@ const env={...process.env,FM_COMMAND_PLATFORM_ORGANIZATION_ID:tenant,FMCC_ATENDE
 const originalCorporate=process.env.FM_COMMAND_PLATFORM_ORGANIZATION_ID;
 const originalEnabled=process.env.FMCC_ATENDEVENDEIA_LICENSE_ENABLED,originalRegistry=process.env.FMCC_ATENDEVENDEIA_LICENSE_BINDINGS_FILE;
 let productId:string,sourceId:string,gatewayId:string,mappingId:string,origin='',server:ChildProcess|undefined;
-const payments=new Map<string,{invoiceId:string;customer:string;amount:number}>();
+const payments=new Map<string,{invoiceId:string;customer:string;amount:number;status?:string;dueDate?:string}>();
 let paymentGets=0;
 const paymentClient=new AsaasAtendePaymentReadOnlyClient(async()=> 'SYNTHETIC_C04_ASAAS_NEVER_PRODUCTION',
  (async(input,init)=>{
   const url=new URL(String(input));expect(url.protocol).toBe('https:');expect(init?.method??'GET').toBe('GET');
   const id=url.pathname.split('/').at(-1)!,row=payments.get(id);if(!row)throw Error('Unexpected synthetic payment');paymentGets++;
   return new Response(JSON.stringify({id,customer:row.customer,externalReference:row.invoiceId,value:row.amount/100,
-   billingType:'PIX',deleted:false,status:'RECEIVED'}),{status:200,headers:{'content-type':'application/json'}});
+   billingType:'PIX',deleted:false,status:row.status??'RECEIVED',...(row.dueDate?{dueDate:row.dueDate}:{})}),{status:200,headers:{'content-type':'application/json'}});
  }) as typeof fetch);
 function proof(){return {userId:context.userId,verifiedAt:new Date()};}
 function service(fetcher?:typeof fetch){return new AtendeNativeLicenseService(repository,paymentClient,new AtendeLicenseTransport({fetcher:fetcher??fetch}),()=>new Date(),env);}
@@ -74,12 +75,12 @@ async function newInvoice(base:Omit<Fixture,'invoiceId'|'paymentId'>):Promise<Fi
   VALUES($1,$2,$3,$4,'received')`,[tenant,invoiceId,gatewayId,paymentId]);
  payments.set(paymentId,{invoiceId,customer:base.payer,amount:14990});return {...base,invoiceId,paymentId};
 }
-async function fixture(legacy=false):Promise<Fixture>{
+async function fixture(legacy=false,coverageDays=29):Promise<Fixture>{
  const payer='cus_'+randomUUID();
  const customerId=(await pool.query('INSERT INTO fmcc_billing_customer(tenant_id,external_customer_id) VALUES($1,$2) RETURNING id',[tenant,payer])).rows[0].id as string;
  const localTenantId='c04_local_'+randomUUID();await pool.query('INSERT INTO fmcc_billing_customer_binding(tenant_id,product_id,customer_id,external_tenant_id) VALUES($1,$2,$3,$4)',[tenant,productId,customerId,localTenantId]);
  const subscriptionId=(await pool.query("INSERT INTO fmcc_billing_subscription(tenant_id,product_id,customer_id,plan_code,status) VALUES($1,$2,$3,'PRO.C04_R1','active') RETURNING id",[tenant,productId,customerId])).rows[0].id as string;
- const start=new Date(Date.now()-86400000).toISOString(),end=new Date(Date.now()+29*86400000).toISOString();
+ const start=new Date(Date.now()-86400000).toISOString(),end=new Date(Date.now()+coverageDays*86400000).toISOString();
  const subscription=legacy?{id:'legacy_'+randomUUID(),tenantId:localTenantId,planCode:'PRO',status:'ACTIVE',periodStart:start,
   periodEnd:new Date(Date.now()+10*86400000).toISOString(),createdAt:start,updatedAt:start}:undefined;
  await control('seed',{tenantId:localTenantId,...(subscription?{subscription}:{})});
@@ -230,6 +231,52 @@ describe('C04 actual Command sender ↔ Atende HTTPS + PostgreSQL + Firestore',(
   expect((await snapshot(f)).subscription).toEqual(applied.subscription);
  });
 
+ it('C06 native suspension sends signed HTTPS with real invoice evidence and recovers a late receipt without replay',async()=>{
+  const f=await fixture(false,1),initial=await queued(f);
+  expect(await service().dispatch(context,proof(),productId,initial.commandId)).toMatchObject({state:'delivered',reviewRequired:null});
+  const licenseId=initial.request.license_id,policyId='c06_native_suspend';
+  const unpaid=await newInvoice(f),dueDate=fmLocalCivilDate(new Date(f.end));
+  const periodEnd=new Date(Date.parse(f.end)+30*86400000).toISOString();
+  await pool.query("UPDATE fmcc_billing_invoice SET status='pending',period_end=$3 WHERE tenant_id=$1 AND id=$2",[tenant,unpaid.invoiceId,periodEnd]);
+  await pool.query("UPDATE fmcc_billing_provider_payment SET status='pending' WHERE tenant_id=$1 AND invoice_id=$2",[tenant,unpaid.invoiceId]);
+  payments.set(unpaid.paymentId,{invoiceId:unpaid.invoiceId,customer:unpaid.payer,amount:14990,status:'OVERDUE',dueDate});
+  let current=new Date(),loseResponse=true,applyCalls=0;
+  const auth=()=>({userId:context.userId,verifiedAt:current});
+  const suspensionEnv={...env,FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED:'true'};
+  const transport=new AtendeLicenseTransport({fetcher:async(input,init)=>{
+   const response=await buffered(await fetch(input,init));
+   if(loseResponse){loseResponse=false;applyCalls++;throw Error('synthetic suspension response lost');}
+   return response;
+  }});
+  const svc=new AtendeNativeLicenseService(repository,paymentClient,transport,()=>current,suspensionEnv);
+  const policy=await svc.publishSuspendPolicy(context,auth(),productId,{licenseId,policyId,expectedVersion:0,enabled:true,approvalReference:'fixture:suspend-policy',
+   calendar:{authority:'fm_governed_business_calendar',revision:'fixture-suspend-calendar',timezone:'America/Sao_Paulo',
+    validFrom:dueDate,validThrough:fmLocalCivilDate(new Date(Date.parse(f.end)+30*86400000)),holidays:[]}});
+  await control('authorize_suspension',{tenantId:f.localTenantId,policyId,policyVersion:policy.version});
+  await svc.publishSuspendDue(context,auth(),productId,{licenseId,invoiceId:unpaid.invoiceId,expectedVersion:0,dueDate,approvalReference:'fixture:invoice-due'});
+  const input={licenseId,invoiceId:unpaid.invoiceId,operationId:randomUUID(),expectedRevision:1,policyId,policyVersion:policy.version,approvalReference:'fixture:suspend'};
+  await expect(svc.requestSuspension(context,auth(),productId,input)).rejects.toThrow('suspension_not_due');
+  current=new Date(Date.parse(f.end)+10*86400000);
+  try{
+   await control('set_domain_clock',{now:current.getTime()});
+   const q=await svc.requestSuspension(context,auth(),productId,input);
+   expect(q.state).toBe('pending');expect(q.commandId).not.toBeNull();const commandId=q.commandId!;
+   const body=JSON.parse((await outbox(commandId)).body);
+   expect(body).toMatchObject({action:'SUSPEND',revision:2,financial_reference:{kind:'unpaid_verified',invoice_id:unpaid.invoiceId}});
+   expect((await snapshot(f)).subscription).toMatchObject({status:'ACTIVE'});
+   expect(await svc.dispatch(context,auth(),productId,commandId)).toMatchObject({state:'unknown'});
+   expect(applyCalls).toBe(1);
+   const remote=await snapshot(f);expect(remote.subscription).toMatchObject({status:'PAST_DUE',periodEnd:f.end});
+   expect(remote.state).toMatchObject({revision:2});expect(remote.receipts).toHaveLength(2);
+   current=new Date(current.getTime()+10*60_000);
+   await control('set_domain_clock',{now:current.getTime()});
+   expect(await svc.reconcile(context,auth(),productId,commandId)).toMatchObject({state:'delivered',reviewRequired:null});
+   expect((await outbox(commandId)).receipt).toMatchObject({revision:2,projection_sha256:(remote.state as {projectionSha256:string}).projectionSha256});
+   expect((await pool.query("SELECT status FROM fmcc_billing_subscription WHERE tenant_id=$1 AND id=$2",[tenant,f.subscriptionId])).rows[0].status).toBe('past_due');
+   expect((await snapshot(f)).receipts).toHaveLength(2);expect(applyCalls).toBe(1);
+   await expect(svc.retryExact(context,auth(),productId,commandId)).rejects.toThrow('suspension_reconciliation_required');
+  }finally{await control('set_domain_clock',{now:null});}
+ });
  it('C06 scheduled cancellation uses the same native outbox and authenticates the terminal receipt in both runtimes',async()=>{
   const f=await fixture(),initial=await queued(f);await service().dispatch(context,proof(),productId,initial.commandId);
   const policyId='c06_cancel_after_coverage',licenseId=initial.request.license_id;

@@ -218,6 +218,13 @@
       "when": 1796221254981,
       "tag": "0030_atende_native_suspend_authority",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1796221254982,
+      "tag": "0031_atende_native_suspend_delivery",
+      "breakpoints": true
     }
   ]
 }

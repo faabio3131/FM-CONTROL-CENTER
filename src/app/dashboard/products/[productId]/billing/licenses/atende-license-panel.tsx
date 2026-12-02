@@ -10,6 +10,7 @@ import {
 import styles from "./licenses.module.css";
 import { RenewalInvoicePanel } from "./renewal-invoice-panel";
 import { CancellationPanel } from "./cancellation-panel";
+import { SuspensionPanel } from "./suspension-panel";
 
 type SourceAction = { action: "register_source"; name: string; origin: string };
 type Review = { request: LicenseAction | SourceAction; title: string; details: { label: string; value: string }[]; attempted: boolean };
@@ -222,6 +223,7 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
 
     {view ? <RenewalInvoicePanel productId={productId} view={view} canWrite={canWrite} locked={locked} onRefresh={refresh} /> : null}
     {view ? <CancellationPanel productId={productId} view={view} canWrite={canWrite} locked={locked} onRefresh={refresh} /> : null}
+     {view ? <SuspensionPanel productId={productId} view={view} canWrite={canWrite} locked={locked} onRefresh={refresh} /> : null}
     {review ? <section className="panel" aria-labelledby="license-review-title">
       <h2 id="license-review-title" tabIndex={-1} ref={reviewHeading}>{review.title}</h2>
       <dl className={styles.details}>{review.details.map(detail => <div key={detail.label}><dt>{detail.label}</dt><dd>{detail.value}</dd></div>)}</dl>
@@ -375,9 +377,9 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
         <p>Os totais abrangem a fila deste produto na mesma consulta dos registros abaixo.</p>
         {view.commands.length ? <ul className={styles.records}>{view.commands.map(c => <li key={c.id}>
           <strong>{deliveryLabels[c.state] ?? "Estado indisponível"} · revisão {c.revision}</strong>
-          <p>{c.lifecycleAction==="CANCEL" ? <>Cancelamento contratual · vigência {dateLabel(c.effectiveAt??null)}</> : <>Fatura <code>{c.invoice_id}</code></>} · tentativas de entrega: {c.apply_attempts}/{view.capabilities.maxApplyAttempts} · consultas: {c.readback_attempts}/{view.capabilities.maxReceiptAttempts}.</p>
-          {c.state === "unknown" ? <p>O resultado é incerto. Consulte o recibo. {c.lifecycleAction==="CANCEL"?"A recuperação exata exige autorização FM e política contratual atual.":"Se a consulta autenticada não localizar a tentativa, uma nova verificação financeira poderá habilitar a recuperação do mesmo comando."}</p> : null}
-          {c.last_not_found_at ? <p>Última consulta sem recibo: {dateLabel(c.last_not_found_at)}. {c.lifecycleAction==="CANCEL"?"A recuperação exige confirmação contratual atual e reautenticação.":"A recuperação exige prova financeira posterior e validação do servidor."}</p> : null}
+          <p>{c.lifecycleAction==="CANCEL" ? <>Cancelamento contratual · vigência {dateLabel(c.effectiveAt??null)}</> : c.lifecycleAction==="SUSPEND" ? <>Suspensão por inadimplência · fatura <code>{c.invoice_id}</code> · prova {dateLabel(c.effectiveAt??null)}</> : <>Fatura <code>{c.invoice_id}</code></>} · tentativas de entrega: {c.apply_attempts}/{view.capabilities.maxApplyAttempts} · consultas: {c.readback_attempts}/{view.capabilities.maxReceiptAttempts}.</p>
+          {c.state === "unknown" ? <p>O resultado é incerto. Consulte o recibo. {c.lifecycleAction==="SUSPEND"?"A suspensão exige consulta de recibo; não há reenvio cego.":c.lifecycleAction==="CANCEL"?"A recuperação exata exige autorização FM e política contratual atual.":"Se a consulta autenticada não localizar a tentativa, uma nova verificação financeira poderá habilitar a recuperação do mesmo comando."}</p> : null}
+          {c.last_not_found_at ? <p>Última consulta sem recibo: {dateLabel(c.last_not_found_at)}. {c.lifecycleAction==="SUSPEND"?"A suspensão exige consulta de recibo; não há reenvio cego.":c.lifecycleAction==="CANCEL"?"A recuperação exige confirmação contratual atual e reautenticação.":"A recuperação exige prova financeira posterior e validação do servidor."}</p> : null}
           {c.apply_attempts >= view.capabilities.maxApplyAttempts || c.readback_attempts >= view.capabilities.maxReceiptAttempts ? <p role="status">O limite de tentativas de uma das ações foi atingido. Encaminhe o histórico para revisão operacional.</p> : null}
           {c.next_apply_at && Date.parse(c.next_apply_at) > view.observedAt ? <p>Próxima tentativa de entrega a partir de {dateLabel(c.next_apply_at)}.</p> : null}
           {c.next_receipt_at && Date.parse(c.next_receipt_at) > view.observedAt ? <p>Próxima consulta de recibo a partir de {dateLabel(c.next_receipt_at)}.</p> : null}
