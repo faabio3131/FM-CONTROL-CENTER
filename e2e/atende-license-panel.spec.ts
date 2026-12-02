@@ -250,5 +250,6 @@ test("C06 prepara fatura de renovacao com previa e recupera a mesma operacao apo
   expect(writes[0].body).toEqual({ externalTenantId: "tenant-ui", planCode: "BASIC_MONTHLY",
     renewal: { expectedRevision: 1, periodStart: "2027-01-01T12:00:00.000Z", periodEnd: "2027-02-01T12:00:00.000Z",
       approvalReference: "approval/renewal-test" }, password: "test-only-password" });
-  expect(errors).toEqual([]);
+  // The intentional 503 is reported by Chromium; every other console/page error still fails.
+  expect(errors).toEqual(["Failed to load resource: the server responded with a status of 503 (Service Unavailable)"]);
 });
