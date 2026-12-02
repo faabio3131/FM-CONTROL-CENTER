@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { bigint, check, foreignKey, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { bigint, boolean, check, foreignKey, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { billingInvoices } from "./billing-schema";
 import { productDefinitions } from "./platform-schema";
 
@@ -28,6 +28,7 @@ export const atendeNativeLicenseBindings = pgTable("fmcc_atende_native_license_b
   localTenantId: text("local_tenant_id").notNull(), mappingId: uuid("mapping_id").notNull(),
   lastRevision: integer("last_revision").notNull().default(0), projectionSha256: text("projection_sha256"),
   periodStart: timestamp("period_start", { withTimezone: true }), periodEnd: timestamp("period_end", { withTimezone: true }),
+  lifecycleStatus: text("lifecycle_status").notNull().default("ACTIVE"),
   reviewRequired: text("review_required"), createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 }, t => [
   uniqueIndex("fmcc_atende_native_binding_scope_uq").on(t.tenantId, t.productId, t.id),
@@ -35,10 +36,11 @@ export const atendeNativeLicenseBindings = pgTable("fmcc_atende_native_license_b
   uniqueIndex("fmcc_atende_native_binding_local_tenant_uq").on(t.tenantId, t.productId, t.localTenantId),
   foreignKey({ name: "fmcc_atende_native_binding_mapping_fk", columns: [t.tenantId, t.productId, t.mappingId], foreignColumns: [atendeNativeLicenseMappings.tenantId, atendeNativeLicenseMappings.productId, atendeNativeLicenseMappings.id] }),
   check("fmcc_atende_native_binding_revision_ck", sql`${t.lastRevision} >= 0`),
+  check("fmcc_atende_native_binding_status_ck", sql`${t.lifecycleStatus} in ('ACTIVE','CANCELLED')`),
 ]);
 export const atendeNativeLicenseDecisions = pgTable("fmcc_atende_native_license_decision", {
   id: uuid("id").defaultRandom().primaryKey(), tenantId: text("tenant_id").notNull(), productId: uuid("product_id").notNull(),
-  licenseId: uuid("license_id").notNull(), invoiceId: uuid("invoice_id").notNull(), operationId: uuid("operation_id").notNull(),
+  licenseId: uuid("license_id").notNull(), invoiceId: uuid("invoice_id"), operationKind: text("operation_kind").notNull().default("GRANT"), operationId: uuid("operation_id").notNull(),
   commandId: uuid("command_id").notNull(), inputHash: text("input_hash").notNull(),
   terms: jsonb("terms").notNull(), sourceSnapshotHash: text("source_snapshot_hash").notNull(),
   canonicalSnapshotHash: text("canonical_snapshot_hash"), proofState: text("proof_state").notNull().default("prepared"),
@@ -53,11 +55,12 @@ export const atendeNativeLicenseDecisions = pgTable("fmcc_atende_native_license_
   uniqueIndex("fmcc_atende_native_decision_command_uq").on(t.tenantId, t.commandId),
   foreignKey({ name: "fmcc_atende_native_decision_license_fk", columns: [t.tenantId, t.productId, t.licenseId], foreignColumns: [atendeNativeLicenseBindings.tenantId, atendeNativeLicenseBindings.productId, atendeNativeLicenseBindings.id] }),
   foreignKey({ name: "fmcc_atende_native_decision_invoice_fk", columns: [t.tenantId, t.invoiceId], foreignColumns: [billingInvoices.tenantId, billingInvoices.id] }),
+  check("fmcc_atende_native_decision_kind_ck", sql`(${t.operationKind}='GRANT' AND ${t.invoiceId} IS NOT NULL) OR (${t.operationKind}='CANCEL' AND ${t.invoiceId} IS NULL)`),
   check("fmcc_atende_native_decision_state_ck", sql`${t.proofState} in ('prepared','checking','verified','needs_attention')`),
 ]);
 export const atendeNativeLicenseOutbox = pgTable("fmcc_atende_native_license_outbox", {
   id: uuid("id").primaryKey(), tenantId: text("tenant_id").notNull(), productId: uuid("product_id").notNull(),
-  licenseId: uuid("license_id").notNull(), decisionId: uuid("decision_id").notNull(), invoiceId: uuid("invoice_id").notNull(),
+  licenseId: uuid("license_id").notNull(), decisionId: uuid("decision_id").notNull(), invoiceId: uuid("invoice_id"), operationKind: text("operation_kind").notNull().default("GRANT"),
   revision: integer("revision").notNull(), body: text("body").notNull(), bodySha256: text("body_sha256").notNull(),
   state: text("state").notNull().default("pending"), claimToken: uuid("claim_token"),
   leaseUntil: timestamp("lease_until", { withTimezone: true }), attempts: integer("attempts").notNull().default(0),
@@ -73,6 +76,21 @@ export const atendeNativeLicenseOutbox = pgTable("fmcc_atende_native_license_out
   uniqueIndex("fmcc_atende_native_outbox_revision_uq").on(t.tenantId, t.licenseId, t.revision),
   foreignKey({ name: "fmcc_atende_native_outbox_decision_fk", columns: [t.tenantId, t.productId, t.decisionId], foreignColumns: [atendeNativeLicenseDecisions.tenantId, atendeNativeLicenseDecisions.productId, atendeNativeLicenseDecisions.id] }),
   index("fmcc_atende_native_outbox_claim_idx").on(t.tenantId, t.state, t.createdAt),
+  check("fmcc_atende_native_outbox_kind_ck", sql`(${t.operationKind}='GRANT' AND ${t.invoiceId} IS NOT NULL) OR (${t.operationKind}='CANCEL' AND ${t.invoiceId} IS NULL)`),
   check("fmcc_atende_native_outbox_state_ck", sql`${t.state} in ('pending','processing','unknown','delivered','blocked')`),
   check("fmcc_atende_native_outbox_revision_ck", sql`${t.revision}>0 AND ${t.attempts}=${t.applyAttempts}+${t.readbackAttempts} AND ${t.applyAttempts}>=0 AND ${t.applyAttempts}<=3 AND ${t.readbackAttempts}>=0 AND ${t.readbackAttempts}<=12`),
+]);
+
+/** Explicit versioned per-license policy; no inherited or default cancellation. */
+export const atendeNativeLifecyclePolicies = pgTable("fmcc_atende_native_lifecycle_policy", {
+  id: uuid("id").defaultRandom().primaryKey(), tenantId: text("tenant_id").notNull(),
+  productId: uuid("product_id").notNull(), licenseId: uuid("license_id").notNull(),
+  policyId: text("policy_id").notNull(), version: integer("version").notNull(),
+  enabled: boolean("enabled").notNull(), approvalReference: text("approval_reference").notNull(),
+  actorId: text("actor_id").notNull(), createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, t => [
+  uniqueIndex("fmcc_atende_native_policy_revision_uq").on(t.tenantId, t.productId, t.licenseId, t.version),
+  foreignKey({ name: "fmcc_atende_native_policy_binding_fk", columns: [t.tenantId, t.productId, t.licenseId],
+    foreignColumns: [atendeNativeLicenseBindings.tenantId, atendeNativeLicenseBindings.productId, atendeNativeLicenseBindings.id] }),
+  check("fmcc_atende_native_policy_version_ck", sql`${t.version} > 0`),
 ]);

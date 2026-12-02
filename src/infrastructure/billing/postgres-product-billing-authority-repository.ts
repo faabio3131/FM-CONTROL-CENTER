@@ -392,7 +392,7 @@ export class PostgresProductBillingAuthorityRepository implements ProductBilling
   }): Promise<BillingPreparationView> {
     return db.transaction(async (tx) => {
       // Match the native-license product lock before subscription/offer locks.
-      if(input.renewal) await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"fmcc.atende.license.v1:"+input.tenantId+":"+input.productId},0))`);
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"fmcc.atende.license.v1:"+input.tenantId+":"+input.productId},0))`);
       // Different idempotency keys may target the same SaaS tenant concurrently.
       // Serialize before checking bindings/subscriptions to prevent duplicate invoices.
       const subscriptionLockScope = [
@@ -573,6 +573,11 @@ export class PostgresProductBillingAuthorityRepository implements ProductBilling
           : ["pending", "active", "past_due"]),
       )).for("update").limit(3);
 
+      if(product.slug==='atendevendeia'){
+        const [knownLicense]=await tx.select().from(atendeNativeLicenseBindings).where(and(eq(atendeNativeLicenseBindings.tenantId,input.tenantId),
+          eq(atendeNativeLicenseBindings.productId,input.productId),eq(atendeNativeLicenseBindings.localTenantId,input.externalTenantId))).for('update').limit(1);
+        if(knownLicense?.lifecycleStatus==='CANCELLED'||knownLicense?.reviewRequired)throw new Error('billing.atende_terminal_or_review_required');
+      }
       if (input.renewal) {
         const t=input.renewal, live=liveRows[0];
         if(liveRows.length!==1 || live.status!=="active" || live.planCode!==plan.planCode ||
@@ -583,7 +588,7 @@ export class PostgresProductBillingAuthorityRepository implements ProductBilling
           eq(atendeNativeLicenseBindings.subscriptionId,live.id),eq(atendeNativeLicenseBindings.customerId,binding.customerId),
           eq(atendeNativeLicenseBindings.localTenantId,input.externalTenantId))).for("update").limit(2);
         const b=native[0];
-        if(native.length!==1 || !b || b.lastRevision!==t.expectedRevision || b.reviewRequired || !b.projectionSha256 ||
+        if(native.length!==1 || !b || b.lifecycleStatus!=="ACTIVE" || b.lastRevision!==t.expectedRevision || b.reviewRequired || !b.projectionSha256 ||
           b.periodEnd?.toISOString()!==t.periodStart || Date.parse(t.periodEnd)<=Date.now())
           throw new Error("billing.atende_renewal_predecessor_invalid");
         const [mapping]=await tx.select().from(atendeNativeLicenseMappings).where(and(

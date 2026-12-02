@@ -16,7 +16,7 @@ export function renewalCandidates(view: AtendeLicenseView): RenewalCandidate[] {
   if (view.truncated.commands || view.truncated.decisions || view.truncated.mappings || view.options.truncated.plans)
     return [];
   return view.commands.flatMap(command => {
-    if (command.state !== "delivered" || command.review_required !== null ||
+    if (command.lifecycleAction || command.state !== "delivered" || command.review_required !== null ||
       (command.receipt === null || command.receipt.revision !== command.revision) ||
       command.current_projection?.integrity !== "CONSISTENT" ||
       command.current_projection.revision !== command.revision ||

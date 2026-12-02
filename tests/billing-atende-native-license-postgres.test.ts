@@ -6,7 +6,7 @@ import { ProductBillingAuthorityService } from "../src/application/billing/produ
 import { PostgresProductBillingAuthorityRepository } from "../src/infrastructure/billing/postgres-product-billing-authority-repository";
 import { ATENDE_LICENSE_SECRET_REF, ATENDE_LICENSE_SOURCE_TYPE, type AtendePrepareInput } from "../src/domain/billing/atende-native-license";
 import { COMMAND_LICENSE_APPLY_SCHEMA, COMMAND_LICENSE_RECEIPT_RECORD_SCHEMA, commandLicenseSha256,
-  parseCommandLicenseApplyBody, type CommandLicenseResult } from "../src/domain/integration/atendevendeia-license-contract";
+  parseCommandLicenseApplyBody, parseCommandLicenseMutationBody, type CommandLicenseResult } from "../src/domain/integration/atendevendeia-license-contract";
 import { AsaasAtendePaymentReadOnlyClient } from "../src/infrastructure/billing/asaas-atende-payment-readonly-client";
 import type { AtendePaymentReadbackPort } from "../src/domain/billing/atende-payment-readback";
 import { PostgresAtendeLicenseRepository } from "../src/infrastructure/billing/postgres-atende-license-repository";
@@ -24,7 +24,7 @@ const env = { NODE_ENV: "test" as const, FM_COMMAND_PLATFORM_ORGANIZATION_ID: te
   FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED: "true", FMCC_ATENDEVENDEIA_LICENSE_WORKER_ENABLED: "true" };
 const paid: AtendePaymentReadbackPort = { read: async () => "settled_verified" };
 function result(body: string): CommandLicenseResult {
-  const request = parseCommandLicenseApplyBody(Buffer.from(body));
+  const request = parseCommandLicenseMutationBody(Buffer.from(body));
   const projection = commandLicenseSha256(`projection:${request.license_id}:${request.revision}`);
   return { outcome: "APPLIED", receipt: { schema_version: COMMAND_LICENSE_RECEIPT_RECORD_SCHEMA,
     command_id: request.command_id, scope: request.scope, body_sha256: commandLicenseSha256(body), license_id: request.license_id,
@@ -81,7 +81,7 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
   });
   afterAll(async () => {
     try {
-      for (const table of ["fmcc_audit_event", "fmcc_atende_native_license_outbox", "fmcc_atende_native_license_decision", "fmcc_atende_native_license_binding", "fmcc_atende_native_license_mapping",
+      for (const table of ["fmcc_audit_event", "fmcc_atende_native_license_outbox", "fmcc_atende_native_license_decision", "fmcc_atende_native_lifecycle_policy", "fmcc_atende_native_license_binding", "fmcc_atende_native_license_mapping",
         "fmcc_billing_audit_event", "fmcc_billing_command_request", "fmcc_billing_provider_payment", "fmcc_billing_invoice", "fmcc_billing_subscription", "fmcc_billing_customer_binding",
         "fmcc_billing_customer", "fmcc_billing_product_plan", "fmcc_billing_product_route", "fmcc_billing_gateway_account", "fmcc_source_definition", "fmcc_product_definition"])
         await pool.query(`DELETE FROM ${table} WHERE tenant_id IN ($1,$2)`, [tenant, foreignTenant]);
@@ -495,6 +495,8 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
     await pool.query(`INSERT INTO fmcc_atende_native_license_outbox(id,tenant_id,product_id,license_id,decision_id,invoice_id,revision,body,body_sha256)
       VALUES($1,$2,$3,$4,$5,$6,1,'{}',$7)`, [d.command_id, tenant, productId, d.license_id, d.id, d.invoice_id, commandLicenseSha256("{}")]);
     await expect(service().inspect(context, productId)).rejects.toThrow("outbox_integrity_invalid");
+    // Remove only the intentionally corrupt synthetic row so subsequent scenarios are independent.
+    await pool.query("DELETE FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND id=$2", [tenant,d.command_id]);
   });
   it("C06 receipt worker resolves a lost response without any second apply and honors opt-in/backoff", async () => {
     const q=await queued(await fixture());
@@ -522,6 +524,47 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
     await worker.runWorker();
     expect(calls.filter(c=>c.id===q.commandId)).toHaveLength(2);
     expect((await repository.reconciliationPending(foreignTenant,isolatedClock())).some(x=>x.id===q.commandId)).toBe(false);
+  });
+
+  it("C06 schedules a contractual cancellation without a fake invoice and confirms it only on receipt",async()=>{
+    const f=await fixture(),initial=await queued(f);await service().dispatch(context,proof,productId,initial.commandId);
+    const b=(await pool.query("SELECT * FROM fmcc_atende_native_license_binding WHERE tenant_id=$1 AND subscription_id=$2",[tenant,f.subscriptionId])).rows[0];
+    const cancelEnv={...env,FMCC_ATENDEVENDEIA_CANCELLATION_ENABLED:"true"};
+    let current=new Date(now),calls=0;
+    const svc=new AtendeNativeLicenseService(repository,{read:async()=>{throw Error("cancellation must not consult PSP");}},
+      {exchange:async(_kind,_source,body,check)=>{calls++;await check();const answer=result(body);await check(true);return answer;}},()=>current,cancelEnv);
+    const auth=()=>({userId:context.userId,verifiedAt:current});
+    const policy={licenseId:b.id,policyId:"c06_end_coverage",expectedVersion:0,enabled:true,approvalReference:"approval:synthetic-cancellation"};
+    const cancelTerms={operationId:randomUUID(),licenseId:b.id,expectedRevision:1,effectiveAt:"2027-01-01T00:00:00.000Z",
+      policyId:policy.policyId,policyVersion:1,approvalReference:"approval:synthetic-decision",consentReference:"consent:synthetic-only"};
+    await expect(service().scheduleCancellation(context,proof,productId,cancelTerms)).rejects.toThrow("cancellation_disabled");
+    await expect(svc.scheduleCancellation(context,auth(),productId,cancelTerms)).rejects.toThrow("lifecycle_policy_denied");
+    const p=await svc.publishCancellationPolicy(context,auth(),productId,policy);
+    expect(p.version).toBe(1);
+    expect(await svc.publishCancellationPolicy(context,auth(),productId,policy)).toEqual(p);
+    await expect(svc.publishCancellationPolicy(context,auth(),productId,{...policy,enabled:false})).rejects.toThrow("lifecycle_policy_conflict");
+    await expect(svc.scheduleCancellation(context,auth(),productId,{...cancelTerms,effectiveAt:"2026-12-31T23:59:59.999Z"})).rejects.toThrow("cancellation_predecessor_invalid");
+    const [a,repeat]=await Promise.all([svc.scheduleCancellation(context,auth(),productId,cancelTerms),svc.scheduleCancellation(context,auth(),productId,cancelTerms)]);
+    expect(a).toEqual(repeat);await expect(svc.scheduleCancellation(context,auth(),productId,{...cancelTerms,consentReference:"consent:other"})).rejects.toThrow("operation_conflict");
+    const command=await outbox(a.commandId),body=parseCommandLicenseMutationBody(Buffer.from(command.body));
+    expect(command.invoice_id).toBeNull();expect(command.operation_kind).toBe("CANCEL");
+    expect(body).toMatchObject({action:"CANCEL",revision:2,financial_reference:null,expected_revision:1,effective_at:cancelTerms.effectiveAt});
+    expect((await pool.query("SELECT invoice_id,proof_outcome FROM fmcc_atende_native_license_decision WHERE id=$1",[a.decisionId])).rows[0]).toEqual({invoice_id:null,proof_outcome:"contractual_authorized"});
+    await expect(svc.dispatch(context,auth(),productId,a.commandId)).rejects.toThrow("apply_backoff_required");
+    expect((await outbox(a.commandId)).state).toBe("pending");expect(calls).toBe(0);
+    expect((await repository.pending(tenant,10,current,true)).some(x=>x.id===a.commandId)).toBe(false);
+    const next=await nextInvoice(f);await expect(svc.prepare(context,auth(),productId,{...terms(next),periodStart:cancelTerms.effectiveAt,periodEnd:"2027-02-01T00:00:00.000Z",lifecycleOperation:"RENEW"})).rejects.toThrow();
+    await pool.query("DELETE FROM fmcc_billing_provider_payment WHERE invoice_id=$1",[next.invoiceId]);
+    await pool.query("DELETE FROM fmcc_billing_invoice WHERE id=$1",[next.invoiceId]);
+    current=new Date(cancelTerms.effectiveAt);
+    expect((await pool.query("SELECT status FROM fmcc_billing_subscription WHERE id=$1",[f.subscriptionId])).rows[0].status).toBe("active");
+    const resultOfDelivery=await svc.dispatch(context,auth(),productId,a.commandId);
+    expect(resultOfDelivery).toMatchObject({state:"delivered",reviewRequired:null});expect(calls).toBe(1);
+    expect((await pool.query("SELECT status FROM fmcc_billing_subscription WHERE id=$1",[f.subscriptionId])).rows[0].status).toBe("cancelled");
+    expect((await pool.query("SELECT lifecycle_status,last_revision FROM fmcc_atende_native_license_binding WHERE id=$1",[b.id])).rows[0]).toEqual({lifecycle_status:"CANCELLED",last_revision:2});
+    expect((await svc.inspect(context,productId)).lifecycle.cancellations).toEqual(expect.arrayContaining([expect.objectContaining({id:a.decisionId})]));
+    expect((await svc.reconcile(context,auth(),productId,a.commandId)).reviewRequired).toBeNull();
+    await expect(pool.query("UPDATE fmcc_atende_native_lifecycle_policy SET enabled=false WHERE tenant_id=$1 AND license_id=$2",[tenant,b.id])).rejects.toThrow("immutable");
   });
 
 });

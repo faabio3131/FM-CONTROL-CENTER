@@ -1,4 +1,5 @@
 import type { AtendeMappingInput, AtendePrepareInput } from "@/domain/billing/atende-native-license";
+import type { AtendeCancellationInput } from "@/domain/billing/atende-native-lifecycle";
 import type { CommandLicensePlanCode } from "@/domain/integration/atendevendeia-license-contract";
 import type { AtendeLicenseOptions, AtendeLicenseReceiverHandoff } from "@/infrastructure/billing/postgres-atende-license-repository";
 
@@ -18,7 +19,8 @@ export interface LicenseDecisionView {
   proof_claimed_at: string | null; verified_at: string | null; created_at: string;
 }
 export interface LicenseCommandView {
-  id: string; license_id: string; decision_id: string; invoice_id: string;
+  id: string; license_id: string; decision_id: string; invoice_id: string | null;
+  lifecycleAction?: "CANCEL"; effectiveAt?: string;
   revision: number; body_sha256: string; state: string; attempts: number;
   receipt: { revision: number; applied_at: string; projection_sha256: string } | null;
   current_projection: { revision: number | null; projection_sha256: string | null; integrity: string } | null;
@@ -35,7 +37,9 @@ export interface AtendeLicenseView {
   truncated: { mappings: boolean; decisions: boolean; commands: boolean };
   mappings: LicenseMappingView[]; decisions: LicenseDecisionView[]; commands: LicenseCommandView[];
   options: LicenseOptions;
-  capabilities: { deliveryEnabled: boolean; verificationEnabled: boolean; workerEnabled: boolean; renewalInvoiceEnabled: boolean;
+  lifecycle: { bindings: {id:string;local_tenant_id:string;last_revision:number;period_end:string|null;lifecycle_status:string;review_required:string|null;policy_id:string|null;version:number|null;enabled:boolean|null;approval_reference:string|null}[];
+    cancellations: {id:string;license_id:string;command_id:string;terms:AtendeCancellationInput;created_at:string}[];truncated:boolean };
+  capabilities: { deliveryEnabled: boolean; verificationEnabled: boolean; workerEnabled: boolean; renewalInvoiceEnabled: boolean; cancellationEnabled: boolean;
     maxApplyAttempts: number; maxReceiptAttempts: number };
 }
 export type LicenseAction =
@@ -70,15 +74,17 @@ const planCode = (v: unknown): CommandLicensePlanCode => ["BASIC", "STANDARD", "
 export function readAtendeLicenseView(value: unknown, observedAt?: number): AtendeLicenseView {
   const v = record(value), options = record(v.options), capabilities = record(v.capabilities);
   const truncated = record(options.truncated), recordTruncation = record(v.truncated), totals = record(v.deliveryTotals);
-  const asOf = date(v.asOf);
+  const asOf = date(v.asOf), lifecycle = record(v.lifecycle);
   return {
     observedAt: observedAt ?? Date.parse(asOf), asOf,
     deliveryTotals: { pending: integer(totals.pending), processing: integer(totals.processing), unknown: integer(totals.unknown),
       delivered: integer(totals.delivered), blocked: integer(totals.blocked) },
     truncated: { mappings: boolean(recordTruncation.mappings), decisions: boolean(recordTruncation.decisions), commands: boolean(recordTruncation.commands) },
     capabilities: { deliveryEnabled: boolean(capabilities.deliveryEnabled),
-      verificationEnabled: boolean(capabilities.verificationEnabled), workerEnabled: boolean(capabilities.workerEnabled), renewalInvoiceEnabled: boolean(capabilities.renewalInvoiceEnabled),
+      verificationEnabled: boolean(capabilities.verificationEnabled), workerEnabled: boolean(capabilities.workerEnabled), renewalInvoiceEnabled: boolean(capabilities.renewalInvoiceEnabled), cancellationEnabled: boolean(capabilities.cancellationEnabled),
       maxApplyAttempts: integer(capabilities.maxApplyAttempts), maxReceiptAttempts: integer(capabilities.maxReceiptAttempts) },
+    lifecycle: { truncated: boolean(lifecycle.truncated), bindings: rows(lifecycle.bindings,b=>({id:string(b.id),local_tenant_id:string(b.local_tenant_id),last_revision:integer(b.last_revision),period_end:nullableDate(b.period_end),lifecycle_status:string(b.lifecycle_status),review_required:nullableString(b.review_required),policy_id:nullableString(b.policy_id),version:b.version===null?null:integer(b.version),enabled:b.enabled===null?null:boolean(b.enabled),approval_reference:nullableString(b.approval_reference)})),
+      cancellations:rows(lifecycle.cancellations,d=>{const t=record(d.terms);return {id:string(d.id),license_id:string(d.license_id),command_id:string(d.command_id),created_at:date(d.created_at),terms:{operationId:string(t.operationId),licenseId:string(t.licenseId),expectedRevision:integer(t.expectedRevision),effectiveAt:date(t.effectiveAt),policyId:string(t.policyId),policyVersion:integer(t.policyVersion),approvalReference:string(t.approvalReference),consentReference:string(t.consentReference)}};}) },
     options: {
       plans: rows(options.plans, p => ({ id: string(p.id), planCode: string(p.planCode), name: string(p.name),
         amountMinor: amount(p.amountMinor), currency: string(p.currency), interval: string(p.interval), status: string(p.status) })),
@@ -110,7 +116,8 @@ export function readAtendeLicenseView(value: unknown, observedAt?: number): Aten
       const receipt = c.receipt === null ? null : record(c.receipt), projection = c.current_projection === null ? null : record(c.current_projection);
       const handoff = record(c.receiverHandoff), scope = record(handoff.scope), plan = record(handoff.planBinding);
       const adoption = handoff.adoptionReference === null ? null : record(handoff.adoptionReference);
-      return { id: string(c.id), license_id: string(c.license_id), decision_id: string(c.decision_id), invoice_id: string(c.invoice_id),
+      return { id: string(c.id), license_id: string(c.license_id), decision_id: string(c.decision_id), invoice_id: nullableString(c.invoice_id),
+        ...(c.lifecycleAction===undefined ? (c.invoice_id===null?invalid():{}) : c.lifecycleAction==="CANCEL" && c.invoice_id===null ? {lifecycleAction:"CANCEL" as const,effectiveAt:date(c.effectiveAt)} : invalid()),
         revision: integer(c.revision), body_sha256: string(c.body_sha256), state: string(c.state), attempts: integer(c.attempts),
         review_required: nullableString(c.review_required), last_error: nullableString(c.last_error), created_at: date(c.created_at),
         delivered_at: nullableDate(c.delivered_at), lease_until: nullableDate(c.lease_until),
@@ -153,9 +160,13 @@ export function commandActions(view: AtendeLicenseView, command: LicenseCommandV
   if (!canWrite || !view.capabilities.deliveryEnabled) return [];
   const applyAvailable = command.apply_attempts < view.capabilities.maxApplyAttempts && due(command.next_apply_at, now);
   const receiptAvailable = command.readback_attempts < view.capabilities.maxReceiptAttempts && due(command.next_receipt_at, now);
-  if (command.state === "pending" && !command.review_required) return applyAvailable ? ["dispatch"] : [];
+  if (command.state === "pending" && !command.review_required) return applyAvailable && (!command.lifecycleAction || view.capabilities.cancellationEnabled) ? ["dispatch"] : [];
   if (command.state === "processing") return receiptAvailable && command.lease_until && Date.parse(command.lease_until) <= now ? ["reconcile"] : [];
   const actions: ("reconcile" | "retry_exact")[] = receiptAvailable && ["unknown", "delivered", "blocked"].includes(command.state) ? ["reconcile"] : [];
+  if(command.lifecycleAction==="CANCEL") {
+    if(view.capabilities.cancellationEnabled && command.state==="unknown" && !command.receipt && !command.review_required && command.apply_attempts>0 && applyAvailable && proofFresh(command.last_not_found_at,now))actions.push("retry_exact");
+    return actions;
+  }
   const decision = view.decisions.find(d => d.id === command.decision_id);
   if (command.state === "unknown" && !command.receipt && !command.review_required && command.apply_attempts > 0 && applyAvailable &&
     proofFresh(command.last_not_found_at, now) && command.last_not_found_proof_revision !== null && decision?.proof_state === "verified" &&

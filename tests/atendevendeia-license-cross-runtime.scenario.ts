@@ -229,6 +229,35 @@ describe('C04 actual Command sender ↔ Atende HTTPS + PostgreSQL + Firestore',(
   expect(await service().reconcile(context,proof(),productId,q.commandId)).toMatchObject({state:'delivered',reviewRequired:null});
   expect((await snapshot(f)).subscription).toEqual(applied.subscription);
  });
+
+ it('C06 scheduled cancellation uses the same native outbox and authenticates the terminal receipt in both runtimes',async()=>{
+  const f=await fixture(),initial=await queued(f);await service().dispatch(context,proof(),productId,initial.commandId);
+  const policyId='c06_cancel_after_coverage',licenseId=initial.request.license_id;
+  const cancelEnv={...env,FMCC_ATENDEVENDEIA_CANCELLATION_ENABLED:'true'};
+  let current=new Date();const auth=()=>({userId:context.userId,verifiedAt:current});
+  const cancelService=new AtendeNativeLicenseService(repository,paymentClient,new AtendeLicenseTransport({fetcher:fetch}),()=>current,cancelEnv);
+  const policy=await cancelService.publishCancellationPolicy(context,auth(),productId,{licenseId,policyId,expectedVersion:0,enabled:true,approvalReference:'fixture:cancel-policy'});
+  await control('authorize_cancellation',{tenantId:f.localTenantId,policyId,policyVersion:policy.version});
+  const input={licenseId,operationId:randomUUID(),expectedRevision:1,effectiveAt:f.end,policyId,policyVersion:policy.version,approvalReference:'fixture:cancel',consentReference:'fixture:customer-consent'};
+  const q=await cancelService.scheduleCancellation(context,auth(),productId,input);
+  expect(await cancelService.scheduleCancellation(context,auth(),productId,input)).toEqual(q);
+  expect((await outbox(q.commandId)).invoice_id).toBeNull();
+  await expect(cancelService.dispatch(context,auth(),productId,q.commandId)).rejects.toThrow('apply_backoff_required');
+  expect((await snapshot(f)).subscription).toMatchObject({status:'ACTIVE'});
+  current=new Date(f.end);
+  try{
+   await control('set_domain_clock',{now:current.getTime()});
+   const delivered=await cancelService.dispatch(context,auth(),productId,q.commandId);
+   expect(delivered).toMatchObject({state:'delivered',reviewRequired:null});
+   const remote=await snapshot(f);expect(remote.subscription).toMatchObject({status:'CANCELLED',periodEnd:f.end});
+   expect(remote.state).toMatchObject({revision:2});
+   expect(remote.receipts).toHaveLength(2);
+   const local=await outbox(q.commandId);expect(local.receipt).toMatchObject({revision:2,projection_sha256:(remote.state as {projectionSha256:string}).projectionSha256});
+   expect((await pool.query("SELECT status FROM fmcc_billing_subscription WHERE tenant_id=$1 AND id=$2",[tenant,f.subscriptionId])).rows[0].status).toBe('cancelled');
+   expect(await cancelService.reconcile(context,auth(),productId,q.commandId)).toMatchObject({state:'delivered',reviewRequired:null});
+   expect((await snapshot(f)).receipts).toHaveLength(2);
+  }finally{await control('set_domain_clock',{now:null});}
+ });
  it('preserves application evidence while marking a refund that occurs during actual delivery',async()=>{
   const f=await fixture(),q=await queued(f);
   const refund:typeof fetch=async(input,init)=>{const response=await buffered(await fetch(input,init));
