@@ -544,6 +544,9 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
     expect(first.due_date).toBe(due.dueDate);expect(await svc.publishSuspendDue(context,proof,productId,due)).toEqual(first);
     await expect(svc.publishSuspendDue(context,proof,productId,{...due,dueDate:"2027-01-02"})).rejects.toThrow("suspension_due_conflict");
     await expect(svc.publishSuspendPolicy(context,proof,productId,{...policy,expectedVersion:1,calendar:{...policy.calendar,holidays:["2027-01-02"]}})).rejects.toThrow("suspension_calendar_conflict");
+    const otherCalendar={...policy.calendar,revision:"calendar-2027-01-r2"};
+    expect((await svc.publishSuspendPolicy(context,proof,productId,{...policy,expectedVersion:1,calendar:otherCalendar})).version).toBe(2);
+    await expect(svc.publishSuspendPolicy(context,proof,productId,{...policy,expectedVersion:2,calendar:{...policy.calendar,holidays:["2027-01-02"]}})).rejects.toThrow("suspension_calendar_conflict");
     expect((await svc.publishSuspendDue(context,proof,productId,{...due,expectedVersion:1,dueDate:"2027-01-02"})).version).toBe(2);
     await expect(pool.query("UPDATE fmcc_atende_native_suspend_due SET due_date='2027-01-03' WHERE tenant_id=$1 AND invoice_id=$2",[tenant,next.invoiceId])).rejects.toThrow("immutable");
     await expect(pool.query("UPDATE fmcc_atende_native_suspend_policy SET enabled=false WHERE tenant_id=$1 AND license_id=$2",[tenant,b.id])).rejects.toThrow("immutable");

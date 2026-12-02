@@ -258,7 +258,9 @@ export class PostgresAtendeLicenseRepository {
       if(prior?.version===input.expectedVersion+1&&prior.enabled===input.enabled&&
         prior.approval_reference===input.approvalReference&&prior.calendar_sha256===hash)return prior;
       if((prior?.version??0)!==input.expectedVersion)deny("suspension_policy_conflict");
-      if(prior&&prior.calendar.revision===input.calendar.revision&&prior.calendar_sha256!==hash)deny("suspension_calendar_conflict");
+      const conflictingCalendar=await tx.query(`SELECT 1 FROM fmcc_atende_native_suspend_policy WHERE tenant_id=$1 AND product_id=$2
+        AND calendar->>'revision'=$3 AND calendar_sha256<>$4 LIMIT 1`,[context.tenantId,productId,input.calendar.revision,hash]);
+      if(conflictingCalendar.rowCount)deny("suspension_calendar_conflict");
       const row=(await tx.query<SuspendPolicyRow>(`INSERT INTO fmcc_atende_native_suspend_policy
         (tenant_id,product_id,license_id,policy_id,version,enabled,approval_reference,actor_id,calendar,calendar_sha256)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING policy_id,version,enabled,approval_reference,calendar,calendar_sha256`,
@@ -277,7 +279,7 @@ export class PostgresAtendeLicenseRepository {
       frozenMapping(c,await this.mapping(tx,context.tenantId,productId,b.mapping_id));
       if(b.last_revision<1||b.lifecycle_status!=="ACTIVE"||b.review_required||b.customer_id!==c.customer_id||
         b.subscription_id!==c.subscription_id||b.customer_binding_id!==c.customer_binding_id||b.local_tenant_id!==c.local_tenant_id||
-        c.invoice_status!=="pending"||!["pending","PENDING","OVERDUE"].includes(c.payment_status)||!b.period_end||
+        c.invoice_status!=="pending"||!["pending","PENDING","OVERDUE"].includes(c.payment_status)||!["active","past_due"].includes(c.subscription_status)||!b.period_end||
         !c.invoice_period_end||c.invoice_period_end<=b.period_end)deny("suspension_invoice_denied");
       const prior=await this.suspendDue(tx,context.tenantId,productId,b.id,input.invoiceId);
       if(prior?.version===input.expectedVersion+1&&prior.due_date===input.dueDate&&prior.approval_reference===input.approvalReference)return prior;
@@ -321,7 +323,7 @@ export class PostgresAtendeLicenseRepository {
       const {c,snapshot}=await this.cancellationScope(tx,b,true);
       const policy=await this.cancellationPolicy(tx,context.tenantId,productId,b.id);
       const predecessor=(await tx.query<AtendeOutboxRow>(`SELECT * FROM fmcc_atende_native_license_outbox
-        WHERE tenant_id=$1 AND product_id=$2 AND license_id=$3 AND revision=$4 FOR UPDATE`,[context.tenantId,productId,b.id,b.last_revision])).rows[0];
+        WHERE tenant_id=$1 AND product_id=$2 AND license_id=$3 AND revision=$4 AND state<>'superseded' FOR UPDATE`,[context.tenantId,productId,b.id,b.last_revision])).rows[0];
       if(!predecessor||predecessor.state!=="delivered"||predecessor.review_required||
         predecessor.receipt?.projection_sha256!==b.projection_sha256)deny("cancellation_predecessor_invalid");
       const unresolved=await tx.query(`SELECT 1 FROM fmcc_atende_native_license_decision d
@@ -390,7 +392,7 @@ export class PostgresAtendeLicenseRepository {
       ))) LIMIT 1`,[context.tenantId,productId,b.subscription_id,input.invoiceId,b.period_end]);
     if(conflict.rowCount)deny("suspension_invoice_conflict");
     const predecessor=(await tx.query<AtendeOutboxRow>(`SELECT * FROM fmcc_atende_native_license_outbox
-      WHERE tenant_id=$1 AND product_id=$2 AND license_id=$3 AND revision=$4 FOR UPDATE`,
+      WHERE tenant_id=$1 AND product_id=$2 AND license_id=$3 AND revision=$4 AND state<>'superseded' FOR UPDATE`,
       [context.tenantId,productId,b.id,b.last_revision])).rows[0];
     if(!predecessor||predecessor.operation_kind!=="GRANT"||predecessor.state!=="delivered"||predecessor.review_required||
       predecessor.receipt?.projection_sha256!==b.projection_sha256||!await this.settlementUnchanged(tx,context,predecessor,now,true))
@@ -476,7 +478,7 @@ export class PostgresAtendeLicenseRepository {
     return this.tx(async tx=>{
       await this.lock(tx,context.tenantId,claim.decision.product_id);
       const d=await this.decision(tx,context.tenantId,claim.decision.product_id,claim.decision.id);
-      if(d.operation_kind!=="SUSPEND"||d.proof_claim!==claim.claim||d.proof_state!=="checking"||!d.proof_claimed_at||
+      if(d.operation_kind!=="SUSPEND"||d.proof_claim!==claim.claim||d.canonical_snapshot_hash!==claim.snapshotHash||d.proof_state!=="checking"||!d.proof_claimed_at||
         now<d.proof_claimed_at||now.getTime()-d.proof_claimed_at.getTime()>=ATENDE_LICENSE_LEASE_MS)deny("proof_claim_lost");
       let s:Awaited<ReturnType<PostgresAtendeLicenseRepository["suspensionContext"]>>|null=null;
       try {s=await this.suspensionContext(tx,context,d.product_id,d.terms,now);if(s.hash!==claim.snapshotHash)s=null;}catch{s=null;}
@@ -551,7 +553,7 @@ export class PostgresAtendeLicenseRepository {
   }
   private async assertRenewalPredecessor(tx:PoolClient,context:TenantContext,b:BindingRow):Promise<void>{
     if(b.last_revision<1||!b.projection_sha256||b.review_required)deny("renewal_existing_license_required");
-    const prior=(await tx.query<AtendeOutboxRow>(`SELECT * FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND product_id=$2 AND license_id=$3 AND revision=$4 FOR UPDATE`,[context.tenantId,b.product_id,b.id,b.last_revision])).rows;
+    const prior=(await tx.query<AtendeOutboxRow>(`SELECT * FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND product_id=$2 AND license_id=$3 AND revision=$4 AND state<>'superseded' FOR UPDATE`,[context.tenantId,b.product_id,b.id,b.last_revision])).rows;
     if(prior.length!==1||prior[0].state!=="delivered"||prior[0].review_required||prior[0].receipt?.projection_sha256!==b.projection_sha256||!await this.settlementUnchanged(tx,context,prior[0]))deny("renewal_predecessor_review_required");
   }
   async prepare(context: TenantContext, productId: string, input: AtendePrepareInput, now: Date): Promise<GrantDecisionRow> {
@@ -809,6 +811,7 @@ export class PostgresAtendeLicenseRepository {
         applied.license_id===o.license_id&&applied.revision===o.revision&&sameCommandLicenseScope(applied.scope,claim.apply.scope)&&
         Number.isFinite(Date.parse(applied.applied_at))&&Date.parse(applied.applied_at)<=now.getTime();
       let authorized = await this.settlementUnchanged(tx, context, o, suspensionReceipt&&applied?new Date(applied.applied_at):now);
+      if(o.operation_kind==="SUSPEND"&&applied&&!suspensionReceipt)authorized=false;
       try {
         await this.currentAuthority(tx, context, o, now, false);
         if (claim.apply.schema_version === COMMAND_LICENSE_RENEW_SCHEMA) {
