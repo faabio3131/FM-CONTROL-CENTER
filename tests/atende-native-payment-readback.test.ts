@@ -59,4 +59,23 @@ describe("native Asaas GET financial authority", () => {
     await expect(client.read(paymentScope, { ...expectation, currency: "USD" })).rejects.toThrow("atende.payment_readback_unavailable");
     expect(secrets).not.toHaveBeenCalled(); expect(http).not.toHaveBeenCalled();
   });
+  it("accepts unpaid evidence only for the exact supplied contractual due date", async () => {
+    const dueDate = "2026-12-07";
+    const expected = {...expectation, dueDate};
+    for (const status of ["PENDING", "OVERDUE"]) {
+      await expect(adapter({...payment, status, dueDate}).client.read(paymentScope, expected)).resolves.toBe("unpaid_verified");
+    }
+    for (const date of [undefined, null, "2026-12-08", "2026-12-07T00:00:00Z"]) {
+      await expect(adapter({...payment, status: "OVERDUE", dueDate: date}).client.read(paymentScope, expected))
+        .rejects.toThrow("atende.payment_readback_unavailable");
+    }
+  });
+  it.each(["2026-02-30", "2026-13-01", "2026-1-01", "2026-12-07T00:00:00Z"])(
+    "rejects impossible or non-civil canonical dates before I/O: %s", async dueDate => {
+      const {client, http, secrets} = adapter(payment);
+      await expect(client.read(paymentScope, {...expectation, dueDate})).rejects.toThrow("atende.payment_readback_unavailable");
+      expect(http).not.toHaveBeenCalled();
+      expect(secrets).not.toHaveBeenCalled();
+    });
+
 });
