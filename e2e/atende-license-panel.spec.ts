@@ -361,3 +361,82 @@ test("C06 retirada remota definitiva exige revisão e step-up e nunca reenvia a 
   expect(await page.evaluate(()=>({local:localStorage.length,session:sessionStorage.length}))).toEqual({local:0,session:0});
   expect(errors).toEqual([]);
 });
+
+
+test("C06 MIGRATE_PLAN protege aprovação, operação idempotente, liquidação e recibo",async({page})=>{
+  const view=licenseUiFixture(),writes:Record<string,unknown>[]=[];
+  const licenseId=uiId(11),target=uiId(44),decisionId=uiId(61),commandId=uiId(62),invoiceId=uiId(63);
+  view.capabilities.migrationEnabled=true;
+  view.mappings.push({...view.mappings[0],id:target,plan_code:"STANDARD_MONTHLY",local_plan_code:"STANDARD",amount_minor:"29900"});
+  view.migration={bindings:[{id:licenseId,mapping_id:uiId(4),subscription_id:uiId(10),local_tenant_id:"tenant-ui",last_revision:1,
+    period_end:view.asOf,lifecycle_status:"ACTIVE",review_required:null,policy_id:null,version:null,enabled:null,source_mapping_id:null,target_mapping_id:null}],decisions:[],truncated:false};
+  const data=view.migration;let lost=true;
+  const errors=await mount(page,view,{post:async(route,body)=>{
+    writes.push(body);const input=body.input as Record<string,unknown>|undefined;
+    switch(body.action){
+      case "publish_migration_policy":
+        expect(input).toEqual({licenseId,policyId:"native_migration",expectedVersion:0,targetMappingId:target,enabled:true,approvalReference:"approval:destination"});
+        Object.assign(data.bindings[0],{policy_id:"native_migration",version:1,enabled:true,source_mapping_id:uiId(4),target_mapping_id:target});
+        return route.fulfill({status:200,json:{result:{policy_id:"native_migration",version:1,target_mapping_id:target,enabled:true}}});
+      case "prepare_migration":
+        expect(input).toMatchObject({licenseId,expectedRevision:1,targetMappingId:target,periodEnd:"2027-01-01T12:00:00.000Z",
+          policyId:"native_migration",policyVersion:1,approvalReference:"approval:next-cycle",consentReference:"consent:customer"});
+        for(const field of ["tenantId","amountMinor","paymentStatus","financialReference","effectiveAt"])expect(input).not.toHaveProperty(field);
+        if(lost){lost=false;return route.fulfill({status:503,json:{error:"uncertain"}});}
+        data.decisions.push({id:decisionId,command_id:commandId,license_id:licenseId,invoice_id:invoiceId,proof_state:"prepared",proof_outcome:null,
+          input:input as unknown as typeof data.decisions[number]["input"],period_start:view.asOf,period_end:"2027-01-01T12:00:00.000Z",amount_minor:"29900",
+          target_plan:"STANDARD",invoice_status:"paid",payment_status:"received"});
+        return route.fulfill({status:200,json:{result:{decisionId,invoiceId,state:"prepared"}}});
+      case "verify_migration":
+        expect(body.decisionId).toBe(decisionId);Object.assign(data.decisions[0],{proof_state:"verified",proof_outcome:"settled_verified"});
+        view.commands=[{...uiCommand(),id:commandId,decision_id:decisionId,license_id:licenseId,invoice_id:invoiceId,
+          lifecycleAction:"MIGRATE_PLAN",effectiveAt:view.asOf,financialObservedAt:view.asOf,revision:2}];
+        return route.fulfill({status:200,json:{result:{decisionId,commandId,state:"pending"}}});
+      case "dispatch":
+        expect(body.commandId).toBe(commandId);Object.assign(view.commands[0],{state:"unknown",attempts:1,apply_attempts:1});
+        return route.fulfill({status:200,json:{result:{commandId,state:"unknown",reviewRequired:null}}});
+      case "reconcile":
+        expect(body.commandId).toBe(commandId);Object.assign(view.commands[0],{state:"delivered",receipt:{revision:2,applied_at:view.asOf,projection_sha256:"b".repeat(64)}});
+        Object.assign(data.bindings[0],{mapping_id:target,last_revision:2,period_end:"2027-01-01T12:00:00.000Z"});
+        return route.fulfill({status:200,json:{result:{commandId,state:"delivered",reviewRequired:null}}});
+      default:return route.fulfill({status:400,json:{error:"unexpected_fixture_action"}});
+    }
+  }});
+  const section=page.getByRole("region",{name:"Migração governada de plano"});
+  await section.getByLabel("Licença para migração").selectOption(licenseId);
+  await section.getByLabel("Oferta de destino").selectOption(target);
+  await section.getByLabel("Identificador da política de migração").fill("native_migration");
+  await section.getByLabel("Autorizar oferta de destino").check();
+  await section.getByLabel("Referência de aprovação da migração").fill("approval:destination");
+  const confirm=async()=>{await section.getByLabel("Senha FM para migração").fill("test-only-password");
+    await section.getByRole("button",{name:"Confirmar operação de migração"}).click();};
+  await section.getByRole("button",{name:"Revisar migração",exact:true}).click();await confirm();
+  await expect(section.getByText("Política registrada.",{exact:false})).toBeVisible();
+  await section.getByLabel("Operação de migração").selectOption("prepare");
+  await section.getByLabel("Fim da nova vigência (UTC)").fill("2027-01-01T12:00");
+  await section.getByLabel("Consentimento do cliente").fill("consent:customer");
+  await section.getByLabel("Referência de aprovação da migração").fill("approval:next-cycle");
+  await section.getByRole("button",{name:"Revisar migração",exact:true}).click();
+  await expect(section.getByText("Preço integral do destino",{exact:true})).toBeVisible();await confirm();
+  await expect(section.getByRole("alert")).toContainText("Resultado não confirmado");
+  await expect(section.getByLabel("Senha FM para migração")).toHaveValue("");
+  await section.getByLabel("Senha FM para migração").fill("new-test-password");
+  await section.getByRole("button",{name:"Repetir mesma migração"}).click();
+  await expect(section.getByText("Fatura do próximo ciclo preparada.",{exact:false})).toBeVisible();
+  expect(writes[2].input).toEqual(writes[1].input);
+  await expect(section.getByText("Plano atual: BASIC_MONTHLY",{exact:false})).toBeVisible();
+  await section.getByRole("button",{name:"Revisar liquidação da migração"}).click();await confirm();
+  await expect(section.getByText("Decisão registrada:",{exact:false})).toBeVisible();
+  await page.getByRole("button",{name:"Revisar entrega",exact:true}).click();
+  await page.getByLabel("Senha da conta corporativa FM").fill("test-only-password");
+  await page.getByRole("button",{name:"Entregar licença",exact:true}).click();
+  await expect(page.getByRole("button",{name:"Revisar recuperação da mesma entrega",exact:true})).toHaveCount(0);
+  await page.getByRole("button",{name:"Revisar consulta do recibo",exact:true}).click();
+  await page.getByLabel("Senha da conta corporativa FM").fill("test-only-password");
+  await page.getByRole("button",{name:"Consultar recibo",exact:true}).click();
+  await expect(page.getByText("Recibo de entrega registrado.",{exact:false})).toBeVisible();
+  await expect(section.getByText("Plano atual: STANDARD_MONTHLY",{exact:false})).toBeVisible();
+  expect(writes.map(w=>w.action)).toEqual(["publish_migration_policy","prepare_migration","prepare_migration","verify_migration","dispatch","reconcile"]);
+  expect(await page.evaluate(()=>({local:localStorage.length,session:sessionStorage.length}))).toEqual({local:0,session:0});
+  expect(errors.filter(e=>!e.includes("503"))).toEqual([]);
+});
