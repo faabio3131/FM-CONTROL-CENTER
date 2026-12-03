@@ -143,10 +143,19 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
     expect(body).toMatchObject({action:"MIGRATE_PLAN",revision:2,plan_binding:{mapping_id:target.id},period_start:a.terms.periodStart,period_end:a.terms.periodEnd});
     expect((await pool.query("SELECT plan_code FROM fmcc_billing_subscription WHERE id=$1",[f.subscriptionId])).rows[0].plan_code).toBe("PRO_R1");
     await expect(pool.query("UPDATE fmcc_atende_native_license_binding SET mapping_id=$2 WHERE id=$1",[b.id,target.id])).rejects.toThrow("mapping_transition_denied");
-    expect(await migratedSvc.dispatch(context,auth(),productId,q.commandId!)).toMatchObject({state:"delivered",reviewRequired:null});
+    current=new Date(current.getTime()+300001);
+    await expect(migratedSvc.dispatch(context,auth(),productId,q.commandId!)).rejects.toThrow("migration_financial_evidence_denied");
+    await expect(migratedSvc.replaceMigration(context,auth(),productId,{priorDecisionId:q.decisionId,input:{...input,operationId:randomUUID()}})).rejects.toThrow("migration_replacement_denied");
+    expect(await migratedSvc.retireMigration(context,auth(),productId,{decisionId:q.decisionId,licenseId:b.id,approvalReference:"approval:retire"})).toMatchObject({state:"superseded"});
+    const replacement=await migratedSvc.replaceMigration(context,auth(),productId,{priorDecisionId:q.decisionId,input:{...input,operationId:randomUUID()}});
+    expect(replacement.invoiceId).toBe(a.invoiceId);expect(replacement.decisionId).not.toBe(q.decisionId);
+    expect((await pool.query("SELECT count(*)::int n FROM fmcc_billing_invoice WHERE subscription_id=$1",[f.subscriptionId])).rows[0].n).toBe(2);
+    const fresh=await migratedSvc.verifyMigration(context,auth(),productId,replacement.decisionId);
+    expect(fresh.commandId).not.toBe(q.commandId);
+    expect(await migratedSvc.dispatch(context,auth(),productId,fresh.commandId!)).toMatchObject({state:"delivered",reviewRequired:null});
     expect((await pool.query("SELECT plan_code FROM fmcc_billing_subscription WHERE id=$1",[f.subscriptionId])).rows[0].plan_code).toBe("PREMIUM_MIGRATION");
     expect((await pool.query("SELECT mapping_id,last_revision FROM fmcc_atende_native_license_binding WHERE id=$1",[b.id])).rows[0]).toEqual({mapping_id:target.id,last_revision:2});
-    expect(await migratedSvc.reconcile(context,auth(),productId,q.commandId!)).toMatchObject({state:"delivered",reviewRequired:null});
+    expect(await migratedSvc.reconcile(context,auth(),productId,fresh.commandId!)).toMatchObject({state:"delivered",reviewRequired:null});
     // Historical invoice retains original approved price despite current plan.
     expect(await migratedSvc.reconcile(context,auth(),productId,initial.commandId)).toMatchObject({state:"delivered"});
 

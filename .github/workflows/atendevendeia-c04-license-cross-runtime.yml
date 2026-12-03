@@ -35,7 +35,7 @@ jobs:
       DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/fmcc_c04_cross
       BETTER_AUTH_URL: http://localhost:3000
       BETTER_AUTH_SECRET: ci-only-c04-secret-000000000000000000000000000000000000000000
-      ATENDEVENDEIA_SOURCE_SHA: 909bd19a81402d2092cbb971b954e494c937aaef
+      ATENDEVENDEIA_SOURCE_SHA: 48b72195445bf912daa6f86f1135ab127a519c12
     steps:
       - name: Checkout exact Command candidate
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09

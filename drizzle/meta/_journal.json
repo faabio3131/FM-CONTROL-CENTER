@@ -253,6 +253,13 @@
       "when": 1796221254986,
       "tag": "0035_atende_native_migration_delivery",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1796221254987,
+      "tag": "0036_atende_native_migration_recovery",
+      "breakpoints": true
     }
   ]
 }

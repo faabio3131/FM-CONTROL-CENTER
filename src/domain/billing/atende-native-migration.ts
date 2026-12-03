@@ -100,3 +100,15 @@ export function buildAtendeMigration(terms:AtendeMigrationTerms,invoice:AtendeMi
     financial_reference:{kind:"settled_verified",invoice_id:invoice.invoiceId,observation_id:observation.observationId,observed_at:observation.observedAt}};
   return parseCommandLicenseTransitionBody(Buffer.from(commandLicenseCanonicalJson(request)));
 }
+
+export interface AtendeMigrationRetireInput {decisionId:string;licenseId:string;approvalReference:string}
+export function parseAtendeMigrationRetire(value:unknown):AtendeMigrationRetireInput{
+ if(!licenseExact(value,["decisionId","licenseId","approvalReference"])||!licenseUuid(value.decisionId)||!licenseUuid(value.licenseId)||!reference(value.approvalReference))
+   deny("migration_retirement_invalid",400);
+ return value as unknown as AtendeMigrationRetireInput;
+}
+export interface AtendeMigrationReplaceInput {priorDecisionId:string;input:AtendeMigrationInput}
+export function parseAtendeMigrationReplace(value:unknown):AtendeMigrationReplaceInput{
+ if(!licenseExact(value,["priorDecisionId","input"])||!licenseUuid(value.priorDecisionId))deny("migration_replacement_invalid",400);
+ return {priorDecisionId:value.priorDecisionId,input:parseAtendeMigration(value.input)};
+}
