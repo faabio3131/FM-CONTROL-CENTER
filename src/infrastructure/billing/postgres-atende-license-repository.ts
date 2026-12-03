@@ -1435,12 +1435,15 @@ export class PostgresAtendeLicenseRepository {
         WHERE tenant_id=j.tenant_id AND resource_id=j.id::text AND action='atende.license.lifecycle_recovery_failed') failure ON true
       WHERE j.tenant_id=$1 AND j.state='admitted' AND j.input->'recoverExpired'='true'::jsonb AND j.expires_at>$2
         AND failure.n<12 AND (failure.last_attempt IS NULL OR failure.last_attempt<=$2::timestamptz-interval '15 minutes')
+        AND NOT EXISTS(SELECT 1 FROM fmcc_audit_event a WHERE a.tenant_id=j.tenant_id AND a.resource_id=j.id::text AND a.action='atende.license.lifecycle_recovery_disabled')
         AND o.operation_kind IN ('SUSPEND','MIGRATE_PLAN','REACTIVATE','REFUND_REVOKE') AND o.receipt IS NULL
         AND d.verified_at<$2::timestamptz-interval '5 minutes'
         AND ((o.state IN ('pending','blocked') AND o.attempts=0 AND o.claim_token IS NULL AND o.lease_until IS NULL)
          OR (o.state IN ('unknown','blocked') AND o.apply_attempts>0 AND o.fence_attempts<12 AND (o.next_fence_at IS NULL OR o.next_fence_at<=$2))
          OR (o.state='processing' AND o.apply_attempts>0 AND o.lease_until<=$2 AND o.fence_attempts<12 AND (o.next_fence_at IS NULL OR o.next_fence_at<=$2))
-         OR (o.state='superseded' AND (o.attempts=0 OR o.fence IS NOT NULL)))
+         OR (o.state='superseded' AND o.fence IS NOT NULL AND EXISTS(
+          SELECT 1 FROM fmcc_billing_audit_event a WHERE a.tenant_id=o.tenant_id AND a.subject_id=o.id::text AND a.actor_id='system-atende-license-worker'
+          AND a.action IN ('atende.license.suspension_fence_confirmed','atende.license.migration_fence_confirmed','atende.license.restoration_fence_confirmed'))))
         AND NOT EXISTS(SELECT 1 FROM fmcc_atende_native_lifecycle_job child WHERE child.tenant_id=j.tenant_id AND child.product_id=j.product_id AND child.license_id=j.license_id AND child.id<>j.id
           AND (child.state IN ('pending','processing') OR child.input->>'approvalReference'=('recovery:'||j.id::text)))
       ORDER BY j.created_at,j.id LIMIT $3`,[tenant,now,limit])).rows;
@@ -1448,6 +1451,8 @@ export class PostgresAtendeLicenseRepository {
   private async recoveryParent(tx:PoolClient,context:TenantContext,productId:string,jobId:string,commandId:string,now:Date){
     const j=(await tx.query<LifecycleJobRow>("SELECT * FROM fmcc_atende_native_lifecycle_job WHERE tenant_id=$1 AND product_id=$2 AND id=$3 FOR UPDATE",[context.tenantId,productId,jobId])).rows[0];
     if(!j||j.state!=="admitted"||j.command_id!==commandId||j.expires_at<=now||j.input.recoverExpired!==true||nativeFingerprint(parseLifecycleJob(j.input))!==j.input_sha256)deny("lifecycle_recovery_denied");
+    const stopped=await tx.query("SELECT 1 FROM fmcc_audit_event WHERE tenant_id=$1 AND resource_id=$2 AND action='atende.license.lifecycle_recovery_disabled' LIMIT 1",[context.tenantId,j.id]);
+    if(stopped.rowCount)deny("lifecycle_recovery_denied");
     const o=(await tx.query<AtendeOutboxRow>("SELECT * FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND product_id=$2 AND id=$3 FOR UPDATE",[context.tenantId,productId,commandId])).rows[0];
     if(!o||o.license_id!==j.license_id||o.receipt||!["SUSPEND","MIGRATE_PLAN","REACTIVATE","REFUND_REVOKE"].includes(o.operation_kind))deny("lifecycle_recovery_denied");
     const d=await this.decision(tx,context.tenantId,productId,o.decision_id),op=j.input.operation;
@@ -1476,7 +1481,12 @@ export class PostgresAtendeLicenseRepository {
         await tx.query("UPDATE fmcc_atende_native_license_outbox SET state='superseded',last_error='superseded_before_io' WHERE tenant_id=$1 AND id=$2",[context.tenantId,o.id]);
         await tx.query("UPDATE fmcc_atende_native_license_decision SET proof_state='superseded',proof_claim=NULL WHERE tenant_id=$1 AND id=$2",[context.tenantId,d.id]);
         await this.audit(tx,context,"lifecycle_recovery_unsent_retired",o.id);
-      }else if(d.proof_state!=="superseded"||o.attempts>0&&!o.fence)deny("lifecycle_recovery_denied");
+      }else{
+        // Manual retirement is a stop, not permission to reissue. Only a fence
+        // durably confirmed by this worker is eligible for a new child intent.
+        const automatic=await tx.query("SELECT 1 FROM fmcc_billing_audit_event WHERE tenant_id=$1 AND subject_id=$2 AND actor_id='system-atende-license-worker' AND action IN ('atende.license.suspension_fence_confirmed','atende.license.migration_fence_confirmed','atende.license.restoration_fence_confirmed') LIMIT 1",[context.tenantId,o.id]);
+        if(d.proof_state!=="superseded"||!o.fence||!automatic.rowCount)deny("lifecycle_recovery_denied");
+      }
       const operationId=lifecycleRecoveryUuid(nativeFingerprint({parent:j.id,command:o.id,purpose:"recovery-decision-v1"}));
       let operation:LifecycleJobInput["operation"];
       if(op.kind==="SUSPEND"&&d.operation_kind==="SUSPEND"){
@@ -1498,6 +1508,21 @@ export class PostgresAtendeLicenseRepository {
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$8)`,[id,j.tenant_id,productId,j.license_id,j.actor_id,input,nativeFingerprint(input),input.runAt,input.expiresAt]);
       await this.audit(tx,context,"lifecycle_recovery_scheduled",id);
       return {jobId:id,state:"pending"};
+    });
+  }
+  async disableLifecycleRecovery(context:TenantContext,productId:string,input:LifecycleJobCancel,now:Date){
+    return this.tx(async tx=>{
+      await this.lock(tx,context.tenantId,productId);
+      const j=(await tx.query<LifecycleJobRow>("SELECT * FROM fmcc_atende_native_lifecycle_job WHERE tenant_id=$1 AND product_id=$2 AND id=$3 FOR UPDATE",[context.tenantId,productId,input.jobId])).rows[0];
+      if(!j||j.input.recoverExpired!==true||j.state!=="admitted")deny("lifecycle_recovery_denied");
+      const stopped=await tx.query("SELECT 1 FROM fmcc_audit_event WHERE tenant_id=$1 AND resource_id=$2 AND action='atende.license.lifecycle_recovery_disabled' LIMIT 1",[context.tenantId,j.id]);
+      if(stopped.rowCount)return {jobId:j.id,state:"admitted",recoveryDisabled:true};
+      const children=await tx.query("SELECT 1 FROM fmcc_atende_native_lifecycle_job WHERE tenant_id=$1 AND product_id=$2 AND license_id=$3 AND input->>'approvalReference'=$4",[context.tenantId,productId,j.license_id,"recovery:"+j.id]);
+      if(children.rowCount)deny("lifecycle_recovery_child_exists");
+      await tx.query(`INSERT INTO fmcc_audit_event(id,tenant_id,actor_id,actor_type,action,resource_type,resource_id,result,correlation_id,metadata,occurred_at)
+        VALUES($1,$2,$3,'user','atende.license.lifecycle_recovery_disabled','atende_license_job',$4,'success',$5,$6,$7)`,
+        [randomUUID(),context.tenantId,context.userId,j.id,context.correlationId,{productId,approvalReference:input.approvalReference,commandId:j.command_id},now]);
+      return {jobId:j.id,state:"admitted",recoveryDisabled:true};
     });
   }
   async recordRecoveryFailure(context:TenantContext,productId:string,jobId:string,now:Date,error:string){
@@ -1748,7 +1773,8 @@ export class PostgresAtendeLicenseRepository {
         terms->'input' input,created_at FROM fmcc_atende_native_license_decision WHERE tenant_id=$1 AND product_id=$2
         AND operation_kind IN ('REACTIVATE','REFUND_REVOKE') ORDER BY created_at DESC,id DESC LIMIT 101`,[context.tenantId,productId])).rows;
       const jobs=(await client.query(`SELECT j.id,j.license_id,j.input,j.state,j.attempts,j.run_at,j.expires_at,j.next_at,j.command_id,j.last_error,
-        COALESCE(failure.n,0)::int recovery_failures,failure.last_attempt recovery_last_attempt
+        COALESCE(failure.n,0)::int recovery_failures,failure.last_attempt recovery_last_attempt,
+        EXISTS(SELECT 1 FROM fmcc_audit_event a WHERE a.tenant_id=j.tenant_id AND a.resource_id=j.id::text AND a.action='atende.license.lifecycle_recovery_disabled') recovery_disabled
         FROM fmcc_atende_native_lifecycle_job j LEFT JOIN LATERAL (
           SELECT count(*)::int n,max(occurred_at) last_attempt FROM fmcc_audit_event WHERE tenant_id=j.tenant_id AND resource_id=j.id::text AND action='atende.license.lifecycle_recovery_failed'
         ) failure ON true WHERE j.tenant_id=$1 AND j.product_id=$2 ORDER BY j.created_at DESC,j.id DESC LIMIT 101`,[context.tenantId,productId])).rows;

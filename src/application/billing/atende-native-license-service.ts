@@ -116,6 +116,10 @@ export class AtendeNativeLicenseService {
     if(input.recoverExpired&&this.env.FMCC_ATENDEVENDEIA_LIFECYCLE_RECOVERY_ENABLED!=="true")deny("lifecycle_recovery_disabled",503);
     return this.repository.scheduleLifecycleJob(context,productId,input,this.clock());
   }
+  async disableLifecycleRecovery(context:TenantContext,proof:StepUpProof,productId:string,value:unknown){
+    this.authority(context,productId,proof);
+    return this.repository.disableLifecycleRecovery(context,productId,parseLifecycleJobCancel(value),this.clock());
+  }
   async cancelLifecycleJob(context:TenantContext,proof:StepUpProof,productId:string,value:unknown){
     this.authority(context,productId,proof);
     return this.repository.cancelLifecycleJob(context,productId,parseLifecycleJobCancel(value),this.clock());

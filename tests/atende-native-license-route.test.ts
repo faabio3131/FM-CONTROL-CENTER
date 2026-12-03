@@ -4,7 +4,7 @@ const mocks = vi.hoisted(() => ({
   context: { tenantId: "fm-native-c04", userId: "native-owner", role: "owner", correlationId: "synthetic-native-api" },
   session: vi.fn(), stepUp: vi.fn(),
   service: { inspect: vi.fn(), publishMapping: vi.fn(), prepare: vi.fn(), verifyAndQueue: vi.fn(),
-    dispatch: vi.fn(), reconcile: vi.fn(), retryExact: vi.fn() },
+    dispatch: vi.fn(), reconcile: vi.fn(), retryExact: vi.fn(),scheduleLifecycleJob:vi.fn(),disableLifecycleRecovery:vi.fn(),requestRestoration:vi.fn(),fenceRestoration:vi.fn() },
 }));
 vi.mock("next/headers", () => ({ headers: async () => new Headers({ cookie: "synthetic-session" }) }));
 vi.mock("@/application/security/resolve-tenant-context", () => ({ resolveTenantContext: mocks.session }));
@@ -73,6 +73,23 @@ describe("consolidated C04 HTTP authority", () => {
     expect(response.status).toBe(200); expect(await response.json()).toEqual({ result: { commandId, state: "unknown" } });
     expect(mocks.service.dispatch).toHaveBeenCalledExactlyOnceWith(mocks.context, proof, productId, commandId);
     expect(response.headers.get("cache-control")).toBe("private, no-store, max-age=0"); expect(response.headers.get("vary")).toBe("Cookie");
+  });
+  it("binds schedule, restoration and recovery withdrawal to same-session step-up and route product",async()=>{
+    const input={jobId:commandId,approvalReference:"approval:test"};
+    mocks.service.disableLifecycleRecovery.mockResolvedValue({jobId:commandId,state:"admitted",recoveryDisabled:true});
+    mocks.service.scheduleLifecycleJob.mockResolvedValue({jobId:commandId,state:"pending"});
+    mocks.service.requestRestoration.mockResolvedValue({decisionId:commandId,commandId:null,state:"needs_attention"});
+    mocks.service.fenceRestoration.mockResolvedValue({commandId,state:"superseded"});
+    for(const [action,method] of [["schedule_lifecycle_job","scheduleLifecycleJob"],["disable_lifecycle_recovery","disableLifecycleRecovery"],["request_restoration","requestRestoration"]] as const){
+      expect((await POST(request({action,password:"synthetic",input}),params)).status).toBe(200);
+      expect(mocks.service[method]).toHaveBeenCalledExactlyOnceWith(mocks.context,proof,productId,input);
+      expect((await POST(request({action,password:"synthetic",input,tenantId:"other"}),params)).status).toBe(400);
+    }
+    expect((await POST(request({action:"fence_restoration",password:"synthetic",commandId}),params)).status).toBe(200);
+    expect(mocks.service.fenceRestoration).toHaveBeenCalledExactlyOnceWith(mocks.context,proof,productId,commandId);
+    mocks.stepUp.mockResolvedValue({...proof,userId:"foreign"});
+    expect((await POST(request({action:"disable_lifecycle_recovery",password:"synthetic",input}),params)).status).toBe(403);
+    expect(mocks.service.disableLifecycleRecovery).toHaveBeenCalledTimes(1);
   });
   it("makes status private and treats infrastructure errors as unavailable instead of empty success", async () => {
     const response = await GET(new Request(url), params);

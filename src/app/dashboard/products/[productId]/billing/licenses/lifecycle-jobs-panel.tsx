@@ -4,7 +4,7 @@ import type {LifecycleJobInput,LifecycleJobOperation,LifecycleJobCancel} from "@
 import {dateLabel,utcInput,type AtendeLicenseView} from "./license-view";
 import styles from "./licenses.module.css";
 type Candidate={key:string;licenseId:string;label:string;operation:(approval:string,consent:string)=>LifecycleJobOperation;consent:boolean};
-type Review={action:"schedule_lifecycle_job";input:LifecycleJobInput;label:string}|{action:"cancel_lifecycle_job";input:LifecycleJobCancel;label:string};
+type Review={action:"schedule_lifecycle_job";input:LifecycleJobInput;label:string}|{action:"cancel_lifecycle_job"|"disable_lifecycle_recovery";input:LifecycleJobCancel;label:string};
 const labels:Record<string,string>={pending:"Agendado",processing:"Em processamento",admitted:"Comando admitido (não confirma entrega)",needs_attention:"Revisão necessária",cancelled:"Cancelado",RENEW_PROOF:"Renovação",MIGRATION_PROOF:"Migração",SUSPEND:"Suspensão",REACTIVATE:"Reativação",REFUND_REVOKE:"Revogação por reembolso"};
 export function LifecycleJobsPanel({productId,view,canWrite,locked,onRefresh}:{productId:string;view:AtendeLicenseView;canWrite:boolean;locked:boolean;onRefresh:()=>Promise<void>}){
  const [selected,setSelected]=useState(""),[start,setStart]=useState(""),[end,setEnd]=useState(""),[approval,setApproval]=useState(""),[consent,setConsent]=useState(""),
@@ -45,8 +45,8 @@ export function LifecycleJobsPanel({productId,view,canWrite,locked,onRefresh}:{p
    if(!response.ok)throw Error("not_confirmed");
    const result=(await response.json()).result;
    const id=review.action==="schedule_lifecycle_job"?review.input.operationId:review.input.jobId;
-   if(!result||result.jobId!==id||!["pending","processing","admitted","needs_attention","cancelled"].includes(result.state)||review.action==="cancel_lifecycle_job"&&result.state!=="cancelled")throw Error("not_confirmed");
-   setMessage("Agendamento registrado: "+labels[result.state]+".");setReview(null);setUncertain(false);setApproval("");setConsent("");await onRefresh();
+   if(!result||result.jobId!==id||!["pending","processing","admitted","needs_attention","cancelled"].includes(result.state)||review.action==="cancel_lifecycle_job"&&result.state!=="cancelled"||review.action==="disable_lifecycle_recovery"&&result.recoveryDisabled!==true)throw Error("not_confirmed");
+   setMessage(review.action==="disable_lifecycle_recovery"?"Recuperação automática desabilitada; histórico preservado.":"Agendamento registrado: "+labels[result.state]+".");setReview(null);setUncertain(false);setApproval("");setConsent("");await onRefresh();
   }catch{setUncertain(true);setMessage("Resultado não confirmado. Repita exatamente o mesmo agendamento.");}
   finally{flight.current=false;setBusy(false);setPassword("");}
  }
@@ -70,8 +70,9 @@ export function LifecycleJobsPanel({productId,view,canWrite,locked,onRefresh}:{p
  {message?<p role={uncertain?"alert":"status"}>{message}</p>:null}
  <h3>Histórico de agendamentos</h3>
  {jobs?.items.length?<ul className={styles.records}>{jobs.items.map(j=><li key={j.id}><strong>{labels[j.kind]??j.kind} · {labels[j.state]??j.state}</strong><p>Licença {j.license_id} · tentativas {j.attempts}/12 · janela {dateLabel(j.run_at)} a {dateLabel(j.expires_at)} · próxima consulta {dateLabel(j.next_at)}</p>{j.command_id?<p>Comando {j.command_id} · consulte o recibo na fila.</p>:null}
- {j.recoverExpired?<p>Recuperação autorizada: uma substituição, até {dateLabel(j.expires_at)}.{j.recoveryFailures? " Falhas de recuperação: "+j.recoveryFailures+"/12.":""}{j.recoveryFailures===12?" Limite atingido — revisão necessária.":""}</p>:null}
+ {j.recoverExpired?<p>{j.recoveryDisabled?"Recuperação desabilitada.":"Recuperação autorizada: uma substituição, até "+dateLabel(j.expires_at)+"."}{j.recoveryFailures? " Falhas de recuperação: "+j.recoveryFailures+"/12.":""}{j.recoveryFailures===12?" Limite atingido — revisão necessária.":""}</p>:null}
  {j.recoveryOf?<p>Substituição do agendamento {j.recoveryOf}; não cria nova cobrança.</p>:null}
+ {writable&&!locked&&!busy&&!review&&j.state==="admitted"&&j.recoverExpired&&!j.recoveryDisabled&&!jobs?.items.some(child=>child.recoveryOf===j.id)?<button type="button" className="button" disabled={!refOk(approval)} onClick={()=>{setReview({action:"disable_lifecycle_recovery",label:"Desabilitar recuperação de "+j.id,input:{jobId:j.id,approvalReference:approval}});setPassword("");setUncertain(false);setMessage("");}}>Revisar desativação da recuperação automática</button>:null}
  {writable&&!review&&j.state==="pending"?<button type="button" className="button" disabled={locked||busy||!refOk(approval)} onClick={()=>{setReview({action:"cancel_lifecycle_job",label:"Cancelar "+j.id,input:{jobId:j.id,approvalReference:approval}});setPassword("");setUncertain(false);setMessage("");}}>Revisar cancelamento de agendamento</button>:null}</li>)}</ul>:<p>Nenhum agendamento nesta consulta.</p>}
  </section>;
 }
