@@ -107,3 +107,10 @@ export function buildRestoration(terms:RestorationTerms,observation:RestorationO
  financial_reference:{kind,invoice_id:invoice.invoiceId,observation_id:observation.observationId,observed_at:observation.observedAt}};
  return parseCommandLicenseTransitionBody(Buffer.from(commandLicenseCanonicalJson(request)));
 }
+
+export interface RestorationRetireInput {decisionId:string;licenseId:string;approvalReference:string;action:RestorationAction}
+export function parseRestorationRetire(v:unknown):RestorationRetireInput{
+ if(!licenseExact(v,["decisionId","licenseId","approvalReference","action"])||!licenseUuid(v.decisionId)||!licenseUuid(v.licenseId)||
+ !reference(v.approvalReference)||!actionValid(v.action))deny("restoration_retirement_invalid",400);
+ return v as unknown as RestorationRetireInput;
+}

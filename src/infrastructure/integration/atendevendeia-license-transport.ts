@@ -109,7 +109,7 @@ export class AtendeLicenseTransport implements AtendeLicenseTransportPort {
     if (apply.scope.command_tenant_id !== source.tenant_id || apply.scope.command_product_id !== source.product_id ||
       apply.scope.command_source_id !== source.id) deny("transport_scope_invalid", 403);
     const bodyHash = commandLicenseSha256(immutableApplyBody);
-    if(kind==="fence"&&(apply.schema_version!==COMMAND_LICENSE_TRANSITION_SCHEMA||!["SUSPEND","MIGRATE_PLAN"].includes(apply.action)))deny("suspension_fence_denied");
+    if(kind==="fence"&&(apply.schema_version!==COMMAND_LICENSE_TRANSITION_SCHEMA||!["SUSPEND","MIGRATE_PLAN","REACTIVATE","REFUND_REVOKE"].includes(apply.action)))deny("suspension_fence_denied");
     const rawBody = kind !== "receipt" ? immutableApplyBody : commandLicenseCanonicalJson({
       schema_version: COMMAND_LICENSE_RECEIPT_SCHEMA, product_code: "ATENDEVENDEIA", command_id: apply.command_id,
       scope: apply.scope, license_id: apply.license_id, body_sha256: bodyHash,
