@@ -70,14 +70,14 @@ describe("F18 premium UX/UI", () => {
     expect(dashboard).not.toContain("context.tenantId.slice(-4)");
   });
 
-  it("usa a arte aprovada real na abertura e preserva o fluxo real de autenticação", () => {
+  it("abertura mostra só o nome FM Command e preserva o fluxo real de autenticação", () => {
     const signIn = source("src/app/sign-in/page.tsx");
     const authCss = source("src/app/command-auth-premium.css");
 
-    expect(signIn).toContain("APPROVED_COMMAND_ARTWORK_SRC");
+    // Decisão do diretor (29/11/2026): sem a arte do cérebro na abertura, apenas o nome.
+    expect(signIn).not.toContain("APPROVED_COMMAND_ARTWORK_SRC");
     expect(signIn).not.toContain("CommandBrainLogo");
-    expect(signIn).toContain('className="command-approved-artwork"');
-    expect(signIn).toContain('alt="FM Command"');
+    expect(signIn).toContain('className="command-auth-wordmark" role="img" aria-label="FM Command"');
     expect(signIn).toContain('className="command-auth-shell"');
     expect(signIn).toContain("Comande sua operação com");
     expect(signIn).toContain("inteligência governada.");

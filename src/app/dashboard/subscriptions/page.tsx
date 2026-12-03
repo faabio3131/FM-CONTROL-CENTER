@@ -12,6 +12,21 @@ import { AuthenticationRequiredError, TenantScopeRequiredError } from "@/domain/
 import { PostgresMetricStore } from "@/infrastructure/metrics/postgres-metric-store";
 import { PostgresProductRepository } from "@/infrastructure/products/postgres-product-repository";
 import { rotuloAtualidade, rotuloAutoridadeFonte, rotuloQualidade } from "@/presentation/pt-br";
+import { RingChart } from "@/presentation/charts/command-charts";
+
+const COR_SITUACAO: Readonly<Record<string, string>> = {
+  Ativa: "#10B981", "Teste gratuito": "#22D3EE", Pendente: "#3B82F6", "Em atraso": "#F59E0B",
+  Suspensa: "#F43F5E", Cancelada: "#64748B", Expirada: "#475569", "Situação não classificada": "#94A3B8",
+};
+
+function distribuicaoSituacoes(items: readonly { readonly status: string }[]) {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const label = rotuloSituacaoAssinatura(item.status);
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([label, value]) => ({ label, value, color: COR_SITUACAO[label] ?? "#94A3B8" }));
+}
 
 const SUBSCRIPTION_METRICS = new Set([
   "subscription.active.count",
@@ -34,7 +49,7 @@ function rotuloSituacaoAssinatura(value: string): string {
 
 function temporalLabel(value?: MetricView | null): string {
   if (!value) return "Período indisponível";
-  if (value.asOf) return `As of: ${value.asOf.toISOString()}`;
+  if (value.asOf) return `Referência: ${new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Sao_Paulo" }).format(value.asOf)}`;
   if (value.periodStart || value.periodEnd) {
     return `Período: ${value.periodStart?.toISOString() ?? "?"} → ${value.periodEnd?.toISOString() ?? "?"}`;
   }
@@ -220,6 +235,15 @@ export default async function SubscriptionsPage({
           <>
             {subscriptionRegister.truncated ? (
               <p role="status">Exibindo apenas os 100 registros mais recentes. A relação não representa a base completa.</p>
+            ) : null}
+            {subscriptionRegister.items.length > 0 && !subscriptionRegister.truncated ? (
+              <RingChart
+                title="Assinaturas cadastradas por situação"
+                centerLabel="assinaturas"
+                segments={distribuicaoSituacoes(subscriptionRegister.items)}
+              />
+            ) : subscriptionRegister.truncated ? (
+              <p className="fm-chart-note">Distribuição por situação indisponível: a consulta foi limitada aos 100 registros mais recentes e não representa a base completa.</p>
             ) : null}
             {subscriptionRegister.items.length === 0 ? (
               <p>Nenhuma assinatura registrada no billing interno neste escopo. Assinaturas existentes nos SaaS externos não são presumidas.</p>

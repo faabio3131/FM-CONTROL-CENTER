@@ -1,0 +1,159 @@
+/* =========================================================
+   FM COMMAND — VISUAL PREMIUM OBSIDIAN (aprovado pelo diretor em 29/11/2026)
+   Obsidian dark executivo + ciano elétrico + azul royal.
+   Camada estritamente visual, carregada por último: não altera contratos,
+   auth, RBAC, tenancy, Metric Engine nem rotas. Substitui o âmbar da camada
+   fm-identity.css sem apagá-la (histórico preservado).
+   ========================================================= */
+:root{
+  --bg:#070B14;--bg-elevated:#0A0F1C;--surface:#0E1525;--surface-strong:#131C31;--surface-soft:#0A0F1C;
+  --line:rgba(148,163,184,.14);--line-strong:rgba(148,163,184,.26);--border:rgba(148,163,184,.14);--card:#0E1525;
+  --text:#E2E8F0;--text-secondary:#CBD5E1;--muted:#94A3B8;--subtle:#7C8BA1;
+  --a:#22D3EE;--a2:#67E8F9;--argb:34,211,238;--hl:#22D3EE;--royal:#3B82F6;
+  --accent:#22D3EE;--accent-ink:#04111C;
+  --info:#22D3EE;--success:#10B981;--warning:#F59E0B;--danger:#F43F5E;--unavailable:#64748B;
+  --ok:#10B981;--am:#F59E0B;
+  --focus:0 0 0 3px rgba(34,211,238,.32);
+  --glow-cyan:0 0 0 1px rgba(34,211,238,.22),0 14px 40px -14px rgba(34,211,238,.32);
+  --command-bg:#070B14;--command-bg-deep:#070B14;--command-surface:#0E1525;--command-surface-2:#131C31;
+  --command-line:rgba(148,163,184,.26);--command-line-soft:rgba(148,163,184,.14);
+  --command-blue:#3B82F6;--command-cyan:#22D3EE;--command-violet:#A78BFA;
+  --command-green:#10B981;--command-warning:#F59E0B;--command-red:#F43F5E;
+  --command-text:#E2E8F0;--command-muted:#94A3B8;
+  --command-glow-strong:var(--glow-cyan);
+}
+html{background:#070B14}
+body{
+  background:
+    radial-gradient(55% 38rem at 85% -5%,rgba(34,211,238,.07),transparent 70%),
+    radial-gradient(40% 30rem at 0% 0%,rgba(59,130,246,.06),transparent 70%),
+    #070B14;
+  color:var(--text);
+}
+body::before{opacity:.5}
+::selection{background:rgba(34,211,238,.28)}
+:focus-visible{outline:2px solid #22D3EE;outline-offset:3px;box-shadow:none}
+
+/* números sempre alinhados em coluna */
+.command-card strong,.metric-card>strong,.metric-value,.dashboard-shell td,.dashboard-shell th,.fm-chart,.fm-ring,
+.command-health-ring strong,.command-alert-summary strong,.command-health-counts strong,.status-value{font-variant-numeric:tabular-nums}
+
+/* rótulos e títulos de bloco em ciano (antes âmbar) */
+.metric-label,.command-card>span,.command-service-list strong,.command-alert-list strong,.command-health-counts strong,
+.command-activity-grid strong,.foundation-grid strong,.product-card>strong,.alert-item>div>strong,
+.settings-member-row strong,.dashboard-shell th,.dashboard-shell dt,.status-value,
+.product-card small[role="status"],.core-voice-status{color:var(--a2)}
+.command-rail-heading h2,.panel>.section-heading h2,.panel>h2,.section-heading h2{color:#22D3EE}
+.metric-value.unavailable{color:var(--unavailable)}
+.eyebrow{color:var(--muted)}
+.eyebrow::before{background:#22D3EE}
+code,.dashboard-shell code,.dashboard-header-context code{color:var(--a2)}
+a:not(.button):not(.command-nav-item):not(.command-brand):not(.command-global-search):not(.product-card):hover{color:var(--a2)}
+
+/* superfícies */
+.hero,.card,.auth-card,.panel,.core-panel,.metric-card,.command-card,.foundation-grid article,.foundation-grid>a,
+.guardrail-grid article,.alert-item,.empty-state,.comparison-panel,.product-card,.organization-option{
+  background:var(--surface);border-color:var(--line);box-shadow:inset 0 1px 0 rgba(255,255,255,.03);
+}
+.core-panel{background:radial-gradient(70% 120% at 100% 0%,rgba(34,211,238,.08),transparent 70%),linear-gradient(180deg,var(--surface-strong),var(--surface))}
+.command-card::after,.metric-card::after{background:linear-gradient(90deg,#22D3EE,#3B82F6 45%,transparent);opacity:.7}
+.metric-card::before{background:linear-gradient(#22D3EE,transparent);opacity:.6}
+.command-card.attention{border-color:rgba(244,63,94,.38)}
+.command-card.attention strong{color:#FDA4AF}
+
+/* brilho ciano ao passar o mouse (substitui o âmbar) */
+.card:hover,.panel:hover,.core-panel:hover,.metric-card:hover,.command-card:hover,.foundation-grid article:hover,
+.foundation-grid>a:hover,.product-card:hover,.guardrail-grid article:hover,.alert-item:hover,.empty-state:hover,
+.comparison-panel:hover,.organization-option:hover,.command-auth-card:hover,.archive-link:hover{
+  border-color:rgba(34,211,238,.45);box-shadow:var(--glow-cyan);
+}
+
+/* botões e campos */
+.button:hover:not(:disabled){border-color:rgba(34,211,238,.55)}
+.button.primary,.command-auth-submit,.command-auth-card button[type="submit"]{
+  background:linear-gradient(135deg,#22D3EE,#3B82F6)!important;border-color:transparent!important;color:#04111C!important;
+}
+.button.primary:hover:not(:disabled){filter:brightness(1.08)}
+input,select,textarea{background:var(--surface-soft);border-color:var(--line-strong)}
+input:focus,select:focus,textarea:focus,.command-auth-field:focus-within{border-color:#22D3EE;box-shadow:var(--focus)}
+.core-suggestion:hover,.dashboard-header>a:hover{border-color:rgba(34,211,238,.55)}
+
+/* shell */
+.command-topbar{background:rgba(7,11,20,.86);border-bottom:1px solid var(--line)}
+.command-brand strong{color:#22D3EE}
+.command-brand-mark{color:#22D3EE}
+.command-global-search{border-color:var(--line-strong);background:var(--surface)}
+.command-global-search:hover{border-color:rgba(34,211,238,.5)}
+.command-topbar-badge{border-color:rgba(148,163,184,.22);background:rgba(14,21,37,.9);color:var(--text-secondary)}
+.command-environment-badge{border-color:rgba(16,185,129,.32);background:rgba(16,185,129,.08);color:#6EE7B7}
+.command-notification-menu>.command-topbar-badge>strong{background:#F43F5E;color:#fff}
+.command-user-menu>summary>span:last-child{color:var(--text)}
+.command-user-menu>summary>span:last-child small{color:var(--muted)}
+.command-global-search>span:first-child{color:#22D3EE;border-color:var(--line-strong)}
+.command-rail-heading>a{color:#22D3EE}
+.command-rail-heading>a:hover{color:var(--a2)}
+.core-input-row{border-color:rgba(34,211,238,.35);background:rgba(7,11,20,.82);box-shadow:inset 0 0 22px rgba(34,211,238,.03)}
+.core-input-row:focus-within{border-color:#22D3EE;box-shadow:var(--focus)}
+.command-sidebar{
+  background:radial-gradient(circle at 50% 100%,rgba(34,211,238,.07),transparent 16rem),linear-gradient(180deg,#0B1222,#0A0F1C);
+  border-right:1px solid var(--line);box-shadow:none;
+}
+.command-nav-item{color:var(--text-secondary)}
+.command-sidebar .command-nav-icon,.command-nav-icon{background:#070B14;border-color:var(--line);color:#22D3EE}
+.command-sidebar .command-nav-item:hover{background:rgba(148,163,184,.08);border-color:var(--line)}
+.command-sidebar .command-nav-item.active,.command-nav-item.active{
+  color:#22D3EE;background:rgba(34,211,238,.10);border-color:rgba(34,211,238,.25);box-shadow:inset 2px 0 0 #22D3EE;
+}
+.command-sidebar .command-nav-item.active .command-nav-icon,.command-nav-item.active .command-nav-icon{color:#04111C;background:#22D3EE;border-color:#22D3EE}
+.command-sidebar-footer{background:#070B14;border-color:var(--line)}
+.command-sidebar-footer strong{color:#22D3EE}
+/* celular: a marca aparece uma vez só (sem "FM" duplicado ao lado do símbolo) */
+@media(max-width:720px){
+  .command-brand-company,.command-brand-divider{display:none}
+}
+
+/* status semânticos */
+.command-status-pill.operational{border-color:rgba(16,185,129,.35);background:rgba(16,185,129,.1);color:#6EE7B7}
+.command-status-pill.degraded{border-color:rgba(245,158,11,.35);background:rgba(245,158,11,.1);color:#FCD34D}
+.command-status-pill.unavailable{border-color:rgba(100,116,139,.4);background:rgba(100,116,139,.14);color:#CBD5E1}
+.command-status-pill.unknown{border-color:rgba(100,116,139,.4);background:rgba(100,116,139,.14);color:#CBD5E1}
+.command-alert-summary.attention strong{color:#FDA4AF}
+
+/* ---------- gráficos SVG nativos ---------- */
+.fm-chart{margin:14px 0 0;display:grid;gap:10px;min-width:0}
+.fm-chart svg{width:100%;height:auto;display:block;overflow:visible}
+/* no celular o gráfico mantém leitura: rola dentro do próprio quadro, nunca a página */
+.fm-chart-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+@media(max-width:720px){.fm-chart-scroll>svg{min-width:600px}}
+.fm-chart figcaption,.fm-chart-note{margin:0;font-size:.78rem;color:var(--subtle)}
+.fm-chart-grid{stroke:#1E293B;stroke-width:1}
+.fm-chart-axis{fill:#7C8BA1;font-size:10.5px;font-family:var(--fb);font-variant-numeric:tabular-nums}
+.fm-chart-value{fill:#F8FAFC;font-size:10.5px;font-family:var(--fd);font-weight:600;font-variant-numeric:tabular-nums}
+.fm-chart-legend{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px 16px;font-size:.8rem;color:var(--text-secondary)}
+.fm-chart-legend li{display:inline-flex;align-items:center;gap:7px}
+.fm-chart-legend i{width:10px;height:10px;border-radius:3px;display:inline-block}
+.fm-chart-legend b{color:var(--text);font-variant-numeric:tabular-nums;margin-left:2px}
+.fm-ring{margin:12px 0;display:flex;flex-wrap:wrap;align-items:center;gap:18px}
+.fm-ring-legend{flex-direction:column;gap:8px}
+.fm-ring-value{fill:#F8FAFC;font-size:24px;font-family:var(--fd);font-weight:600;font-variant-numeric:tabular-nums}
+.fm-chart-unavailable{margin-top:14px;position:relative;display:grid;place-items:center;text-align:center;gap:4px;padding:8px 0}
+.fm-chart-unavailable svg{position:absolute;inset:0;width:100%;height:100%}
+.fm-chart-unavailable strong{position:relative;font-family:var(--fd);font-size:1rem;color:#CBD5E1;padding-top:18px}
+.fm-chart-unavailable small{position:relative;color:var(--muted);max-width:44ch;padding:0 12px 18px}
+.fm-chart-panel{min-width:0}
+.command-coverage-row{display:flex;align-items:center;gap:12px}
+.command-coverage-row .fm-ring{margin:0}
+.command-coverage-row .fm-chart-unavailable{margin:0}
+
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{transition-duration:.01ms!important;animation-duration:.01ms!important;scroll-behavior:auto!important}
+  .metric-card:hover,.command-card:hover,.product-card:hover,.foundation-grid>a:hover{transform:none}
+}
+
+/* abertura: só o nome FM Command, sem a arte do cérebro (decisão do diretor, 29/11/2026) */
+.command-auth-wordmark{margin:0;display:grid;justify-items:center;gap:6px;line-height:1;text-align:center;user-select:none}
+.command-auth-wordmark span{font-family:var(--fd);font-weight:700;font-size:clamp(3.4rem,8vw,6.5rem);letter-spacing:-.04em;
+  background:linear-gradient(135deg,#F8FAFC 10%,#67E8F9 55%,#22D3EE);-webkit-background-clip:text;background-clip:text;color:transparent}
+.command-auth-wordmark strong{font-family:var(--fd);font-weight:600;font-size:clamp(1.1rem,2.4vw,1.9rem);letter-spacing:.42em;margin-right:-.42em;
+  background:linear-gradient(90deg,#22D3EE,#3B82F6);-webkit-background-clip:text;background-clip:text;color:transparent}
+@media(max-width:720px){.command-auth-core-stage{min-height:200px}}

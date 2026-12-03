@@ -71,11 +71,11 @@ export class ExecutiveAnalysisService {
       },
       anomaly: {
         status: "insufficient_evidence" as const,
-        reason: "Anomalia exige baseline, janela temporal e threshold aprovados.",
+        reason: "Anomalia exige linha de base, janela temporal e limite aprovados.",
       },
       risk: {
         status: "insufficient_evidence" as const,
-        reason: "Classificação de risco exige política/threshold explicável aprovado.",
+        reason: "Classificação de risco exige política e limite explicáveis aprovados.",
       },
       forecast: {
         status: "insufficient_evidence" as const,

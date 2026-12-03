@@ -26,8 +26,8 @@ export default async function GrowthPage() {
     <main className="dashboard-shell dashboard-shell-compact growth-compact">
       <header className="dashboard-header">
         <div>
-          <span className="eyebrow">F13 · Growth / Comercial</span>
-          <h1>Growth governado</h1>
+          <span className="eyebrow">F13 · Comercial e crescimento</span>
+          <h1>Crescimento governado</h1>
           <p>Leads e trials usam fatos autorizados. Conversão, CAC e atribuição não são inferidos sem contrato semântico.</p>
         </div>
         <Link href="/dashboard">Voltar</Link>
