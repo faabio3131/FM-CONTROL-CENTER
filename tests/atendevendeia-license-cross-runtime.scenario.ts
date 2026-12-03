@@ -402,6 +402,90 @@ describe('C04 actual Command sender ↔ Atende HTTPS + PostgreSQL + Firestore',(
    expect((await snapshot(f)).receipts).toHaveLength(3);
   }finally{await control('set_domain_clock',{now:null});}
  });
+ it('C06 REACTIVATE and REFUND_REVOKE use the same paid invoice, durable fencing and late receipt without charging again',async()=>{
+  const f=await fixture(false,1),initial=await queued(f);
+  expect(await service().dispatch(context,proof(),productId,initial.commandId)).toMatchObject({state:'delivered',reviewRequired:null});
+  const licenseId=initial.request.license_id,policyId='c06_restore_suspend',next=await newInvoice(f),dueDate=fmLocalCivilDate(new Date(f.end));
+  const periodEnd=new Date(Date.parse(f.end)+30*86400000).toISOString();
+  await pool.query("UPDATE fmcc_billing_invoice SET status='pending',period_end=$3 WHERE tenant_id=$1 AND id=$2",[tenant,next.invoiceId,periodEnd]);
+  await pool.query("UPDATE fmcc_billing_provider_payment SET status='pending' WHERE tenant_id=$1 AND invoice_id=$2",[tenant,next.invoiceId]);
+  payments.set(next.paymentId,{invoiceId:next.invoiceId,customer:next.payer,amount:14990,status:'OVERDUE',dueDate});
+  let current=new Date(),loseApply=false,loseFence=false,loseReceipt=false,applies=0;
+  const auth=()=>({userId:context.userId,verifiedAt:current});
+  const lifecycleEnv={...env,FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED:'true',FMCC_ATENDEVENDEIA_RESTORATION_ENABLED:'true'};
+  const transport=new AtendeLicenseTransport({fetcher:async(input,init)=>{
+    const apply=String(input).endsWith('/apply'),fence=String(input).endsWith('/fence');
+    if(apply)applies++;
+    if(apply&&loseApply){loseApply=false;throw Error('synthetic request lost before receiver');}
+    const response=await buffered(await fetch(input,init));
+    if(fence&&loseFence){loseFence=false;throw Error('synthetic fence response lost');}
+    if(apply&&loseReceipt){loseReceipt=false;throw Error('synthetic applied receipt lost');}
+    return response;
+  }});
+  const svc=new AtendeNativeLicenseService(repository,paymentClient,transport,()=>current,lifecycleEnv);
+  const policy=await svc.publishSuspendPolicy(context,auth(),productId,{licenseId,policyId,expectedVersion:0,enabled:true,approvalReference:'fixture:suspend-policy',
+    calendar:{authority:'fm_governed_business_calendar',revision:'fixture-restore-calendar',timezone:'America/Sao_Paulo',
+      validFrom:dueDate,validThrough:fmLocalCivilDate(new Date(periodEnd)),holidays:[]}});
+  await svc.publishSuspendDue(context,auth(),productId,{licenseId,invoiceId:next.invoiceId,expectedVersion:0,dueDate,approvalReference:'fixture:due'});
+  await control('authorize_suspension',{tenantId:f.localTenantId,policyId,policyVersion:policy.version});
+  current=new Date(Date.parse(f.end)+10*86400000);
+  try{
+    await control('set_domain_clock',{now:current.getTime()});
+    const suspend=await svc.requestSuspension(context,auth(),productId,{licenseId,invoiceId:next.invoiceId,operationId:randomUUID(),expectedRevision:1,policyId,policyVersion:policy.version,approvalReference:'fixture:suspend'});
+    expect(await svc.dispatch(context,auth(),productId,suspend.commandId!)).toMatchObject({state:'delivered',reviewRequired:null});
+    const restorePolicy=await svc.publishRestorationPolicy(context,auth(),productId,{action:'REACTIVATE',licenseId,policyId:'c06_restore',expectedVersion:0,enabled:true,approvalReference:'fixture:restore-policy'});
+    const restore={action:'REACTIVATE',licenseId,invoiceId:next.invoiceId,operationId:randomUUID(),expectedRevision:2,policyId:restorePolicy.policy_id,policyVersion:restorePolicy.version,approvalReference:'fixture:restore',consentReference:'fixture:consent'};
+    await control('authorize_reactivation',{tenantId:f.localTenantId,policyId:restorePolicy.policy_id,policyVersion:restorePolicy.version});
+    await expect(svc.requestRestoration(context,auth(),productId,restore)).rejects.toThrow();
+    await pool.query("UPDATE fmcc_billing_invoice SET status='paid' WHERE tenant_id=$1 AND id=$2",[tenant,next.invoiceId]);
+    await pool.query("UPDATE fmcc_billing_provider_payment SET status='received' WHERE tenant_id=$1 AND invoice_id=$2",[tenant,next.invoiceId]);
+    // A local paid flag alone is insufficient: provider still says OVERDUE.
+    const noProof=await svc.requestRestoration(context,auth(),productId,restore);
+    expect(noProof.state).toBe('needs_attention');expect(noProof.commandId).toBeNull();
+    payments.set(next.paymentId,{invoiceId:next.invoiceId,customer:next.payer,amount:14990,status:'RECEIVED',dueDate});
+    const q=await svc.requestRestoration(context,auth(),productId,restore);
+    expect(q.state).toBe('pending');expect(q.commandId).not.toBeNull();
+    expect(await svc.requestRestoration(context,auth(),productId,restore)).toEqual(q);
+    expect((await snapshot(f)).subscription).toMatchObject({status:'PAST_DUE',planCode:'PRO'});
+    loseApply=true;expect(await svc.dispatch(context,auth(),productId,q.commandId!)).toMatchObject({state:'unknown'});
+    await expect(svc.retryExact(context,auth(),productId,q.commandId!)).rejects.toThrow('restoration_reconciliation_required');
+    current=new Date(current.getTime()+10*60_000);await control('set_domain_clock',{now:current.getTime()});
+    loseFence=true;expect(await svc.fenceRestoration(context,auth(),productId,q.commandId!)).toMatchObject({state:'unknown'});
+    await expect(svc.requestRestoration(context,auth(),productId,{...restore,operationId:randomUUID()})).rejects.toThrow('prior_command_unresolved');
+    current=new Date(current.getTime()+10*60_000);await control('set_domain_clock',{now:current.getTime()});
+    expect(await svc.fenceRestoration(context,auth(),productId,q.commandId!)).toMatchObject({state:'superseded'});
+    expect((await outbox(q.commandId!)).fence).toMatchObject({command_id:q.commandId});
+    const fresh=await svc.requestRestoration(context,auth(),productId,{...restore,operationId:randomUUID()});
+    expect(fresh.commandId).not.toBe(q.commandId);
+    expect(await svc.dispatch(context,auth(),productId,fresh.commandId!)).toMatchObject({state:'delivered',reviewRequired:null});
+    expect((await snapshot(f)).subscription).toMatchObject({status:'ACTIVE',planCode:'PRO',periodStart:f.end,periodEnd});
+    expect((await pool.query("SELECT status,paid_through FROM fmcc_billing_subscription WHERE id=$1",[f.subscriptionId])).rows[0]).toMatchObject({status:'active',paid_through:new Date(periodEnd)});
+    const refundPolicy=await svc.publishRestorationPolicy(context,auth(),productId,{action:'REFUND_REVOKE',licenseId,policyId:'c06_refund',expectedVersion:0,enabled:true,approvalReference:'fixture:refund-policy'});
+    await control('authorize_refund_revocation',{tenantId:f.localTenantId,policyId:refundPolicy.policy_id,policyVersion:refundPolicy.version});
+    const refund={action:'REFUND_REVOKE',licenseId,invoiceId:next.invoiceId,operationId:randomUUID(),expectedRevision:3,policyId:refundPolicy.policy_id,policyVersion:refundPolicy.version,approvalReference:'fixture:reviewed-refund',consentReference:null};
+    await expect(svc.requestRestoration(context,auth(),productId,{...refund,invoiceId:f.invoiceId})).rejects.toThrow();
+    await expect(svc.requestRestoration(context,auth(),productId,refund)).rejects.toThrow();
+    await pool.query("UPDATE fmcc_billing_invoice SET status='refunded' WHERE tenant_id=$1 AND id=$2",[tenant,next.invoiceId]);
+    await pool.query("UPDATE fmcc_billing_provider_payment SET status='refunded' WHERE tenant_id=$1 AND invoice_id=$2",[tenant,next.invoiceId]);
+    expect((await svc.requestRestoration(context,auth(),productId,refund)).state).toBe('needs_attention');
+    payments.set(next.paymentId,{invoiceId:next.invoiceId,customer:next.payer,amount:14990,status:'REFUNDED',dueDate});
+    const revoke=await svc.requestRestoration(context,auth(),productId,refund);expect(revoke.state).toBe('pending');
+    loseReceipt=true;expect(await svc.dispatch(context,auth(),productId,revoke.commandId!)).toMatchObject({state:'unknown'});
+    expect((await snapshot(f)).subscription).toMatchObject({status:'CANCELLED',periodStart:f.end,periodEnd});
+    expect((await pool.query("SELECT status FROM fmcc_billing_subscription WHERE id=$1",[f.subscriptionId])).rows[0].status).toBe('active');
+    current=new Date(current.getTime()+10*60_000);await control('set_domain_clock',{now:current.getTime()});
+    expect(await svc.fenceRestoration(context,auth(),productId,revoke.commandId!)).toMatchObject({state:'delivered',reviewRequired:null});
+    expect((await outbox(revoke.commandId!)).fence).toBeNull();
+    expect((await pool.query("SELECT status FROM fmcc_billing_subscription WHERE id=$1",[f.subscriptionId])).rows[0].status).toBe('cancelled');
+    const binding=(await pool.query("SELECT id,mapping_id,last_revision,lifecycle_status FROM fmcc_atende_native_license_binding WHERE id=$1",[licenseId])).rows[0];
+    expect(binding).toEqual({id:licenseId,mapping_id:mappingId,last_revision:4,lifecycle_status:'CANCELLED'});
+    expect(await svc.reconcile(context,auth(),productId,fresh.commandId!)).toMatchObject({state:'delivered',reviewRequired:null});
+    expect(await svc.reconcile(context,auth(),productId,suspend.commandId!)).toMatchObject({state:'delivered',reviewRequired:null});
+    await expect(svc.requestRestoration(context,auth(),productId,{...restore,operationId:randomUUID(),expectedRevision:4})).rejects.toThrow();
+    expect((await pool.query("SELECT count(*)::int n FROM fmcc_billing_invoice WHERE tenant_id=$1 AND subscription_id=$2",[tenant,f.subscriptionId])).rows[0].n).toBe(2);
+    expect((await snapshot(f)).receipts).toHaveLength(5);expect(applies).toBe(4);
+  }finally{await control('set_domain_clock',{now:null});}
+ });
  it('C06 scheduled cancellation uses the same native outbox and authenticates the terminal receipt in both runtimes',async()=>{
   const f=await fixture(),initial=await queued(f);await service().dispatch(context,proof(),productId,initial.commandId);
   const policyId='c06_cancel_after_coverage',licenseId=initial.request.license_id;

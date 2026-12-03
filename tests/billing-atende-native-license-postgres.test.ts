@@ -624,6 +624,32 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
     await expect(pool.query("UPDATE fmcc_atende_native_suspend_due SET due_date='2027-01-03' WHERE tenant_id=$1 AND invoice_id=$2",[tenant,next.invoiceId])).rejects.toThrow("immutable");
     await expect(pool.query("UPDATE fmcc_atende_native_suspend_policy SET enabled=false WHERE tenant_id=$1 AND license_id=$2",[tenant,b.id])).rejects.toThrow("immutable");
   });
+  it("C06 rejects unconfirmed refund, duplicate coverage and preserves current binding until receipt",async()=>{
+    const settled=await fixture();
+    await pool.query("UPDATE fmcc_billing_invoice SET period_end='2027-01-01T00:00:00Z' WHERE id=$1",[settled.invoiceId]);
+    const q=await queued(settled);await service().dispatch(context,proof,productId,q.commandId);
+    const b=(await pool.query("SELECT id FROM fmcc_atende_native_license_binding WHERE tenant_id=$1 AND subscription_id=$2",[tenant,settled.subscriptionId])).rows[0];
+    let outcome:"reversed_verified"|"settled_verified"="settled_verified";
+    const svc=new AtendeNativeLicenseService(repository,{read:async()=>outcome},delivering,()=>now,{...env,FMCC_ATENDEVENDEIA_RESTORATION_ENABLED:"true"});
+    const policy={action:"REFUND_REVOKE",licenseId:b.id,policyId:"refund_native",expectedVersion:0,enabled:true,approvalReference:"approval:refund-policy"};
+    await expect(service().publishRestorationPolicy(context,proof,productId,policy)).rejects.toThrow("restoration_disabled");
+    const p=await svc.publishRestorationPolicy(context,proof,productId,policy);
+    expect(await svc.publishRestorationPolicy(context,proof,productId,policy)).toEqual(p);
+    const input={action:"REFUND_REVOKE",operationId:randomUUID(),licenseId:b.id,invoiceId:settled.invoiceId,expectedRevision:1,
+      policyId:p.policy_id,policyVersion:p.version,approvalReference:"approval:reviewed-refund",consentReference:null};
+    await expect(svc.requestRestoration(context,proof,productId,input)).rejects.toThrow("refund_revocation_terms_denied");
+    await pool.query("UPDATE fmcc_billing_invoice SET status='refunded' WHERE id=$1",[settled.invoiceId]);
+    await pool.query("UPDATE fmcc_billing_provider_payment SET status='refunded' WHERE invoice_id=$1",[settled.invoiceId]);
+    expect((await svc.requestRestoration(context,proof,productId,input)).state).toBe("needs_attention");
+    outcome="reversed_verified";
+    const a=await svc.requestRestoration(context,proof,productId,input);
+    expect(a.state).toBe("pending");expect(await svc.requestRestoration(context,proof,productId,input)).toEqual(a);
+    expect((await pool.query("SELECT lifecycle_status FROM fmcc_atende_native_license_binding WHERE id=$1",[b.id])).rows[0].lifecycle_status).toBe("ACTIVE");
+    await expect(pool.query("UPDATE fmcc_atende_native_license_binding SET lifecycle_status='CANCELLED' WHERE id=$1",[b.id])).rejects.toThrow("lifecycle_transition_denied");
+    expect(await svc.dispatch(context,proof,productId,a.commandId!)).toMatchObject({state:"delivered",reviewRequired:null});
+    expect((await pool.query("SELECT lifecycle_status,last_revision FROM fmcc_atende_native_license_binding WHERE id=$1",[b.id])).rows[0]).toEqual({lifecycle_status:"CANCELLED",last_revision:2});
+    await expect(svc.requestRestoration(context,proof,productId,{...input,operationId:randomUUID(),expectedRevision:2})).rejects.toThrow();
+  });
   it("C06 issues native SUSPEND only with fresh authenticated unpaid evidence and records the receipt",async()=>{
     const f=await fixture(),initial=await queued(f);await service().dispatch(context,proof,productId,initial.commandId);
     const b=(await pool.query("SELECT id FROM fmcc_atende_native_license_binding WHERE tenant_id=$1 AND subscription_id=$2",[tenant,f.subscriptionId])).rows[0];
