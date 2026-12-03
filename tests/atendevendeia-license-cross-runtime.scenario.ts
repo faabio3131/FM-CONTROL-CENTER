@@ -340,6 +340,68 @@ describe('C04 actual Command sender ↔ Atende HTTPS + PostgreSQL + Firestore',(
    await expect(direct.exchange('apply',s,raw,async()=>{})).rejects.toThrow('remote_outcome_unknown');
   }finally{await control('set_domain_clock',{now:null});}
  });
+ it('C06 MIGRATE_PLAN freezes destination, fences lost delivery, reuses invoice and reconciles committed late receipt',async()=>{
+  const f=await fixture(false,1),initial=await queued(f);
+  expect(await service().dispatch(context,proof(),productId,initial.commandId)).toMatchObject({state:'delivered',reviewRequired:null});
+  const licenseId=initial.request.license_id,policyId='c06_migrate_next_cycle';
+  await pool.query("INSERT INTO fmcc_billing_product_plan(tenant_id,product_id,plan_code,name,interval,amount_minor,currency,status) VALUES($1,$2,'PREMIUM.MIGRATION','Premium fixture','monthly',29990,'BRL','active')",[tenant,productId]);
+  const target=await service().publishMapping(context,proof(),productId,{planCode:'PREMIUM.MIGRATION',localPlanCode:'PREMIUM',sourceRef:'fixture:migration-offer'});
+  let current=new Date(),loseApply=true,loseCommitted=false,loseFence=true;
+  const auth=()=>({userId:context.userId,verifiedAt:current});
+  const migrationEnv={...env,FMCC_ATENDEVENDEIA_MIGRATION_ENABLED:'true'};
+  const transport=new AtendeLicenseTransport({fetcher:async(input,init)=>{
+    if(String(input).endsWith('/apply')&&loseApply){loseApply=false;throw Error('synthetic migration apply never reached receiver');}
+    const response=await buffered(await fetch(input,init));
+    if(String(input).endsWith('/fence')&&loseFence){loseFence=false;throw Error('synthetic fence ACK lost');}
+    if(String(input).endsWith('/apply')&&loseCommitted){loseCommitted=false;throw Error('synthetic committed migration ACK lost');}
+    return response;
+  }});
+  const svc=new AtendeNativeLicenseService(repository,paymentClient,transport,()=>current,migrationEnv);
+  const policy=await svc.publishMigrationPolicy(context,auth(),productId,{licenseId,policyId,expectedVersion:0,enabled:true,targetMappingId:target.id,approvalReference:'fixture:migration-policy'});
+  const input={operationId:randomUUID(),licenseId,expectedRevision:1,targetMappingId:target.id,periodEnd:new Date(Date.parse(f.end)+30*86400000).toISOString(),
+    policyId,policyVersion:policy.version,approvalReference:'fixture:migration',consentReference:'fixture:consent'};
+  const a=await svc.prepareMigration(context,auth(),productId,input);
+  expect(await svc.prepareMigration(context,auth(),productId,input)).toEqual(a);
+  expect(a.terms).toMatchObject({periodStart:f.end,amountMinor:29990});
+  await control('authorize_migration',{tenantId:f.localTenantId,policyId,policyVersion:policy.version,targetPlanBinding:a.terms.target.planBinding});
+  expect((await snapshot(f)).subscription).toMatchObject({planCode:'PRO',status:'ACTIVE'});
+  await expect(svc.verifyMigration(context,auth(),productId,a.decisionId)).rejects.toThrow('migration_not_due');
+  await pool.query("UPDATE fmcc_billing_invoice SET status='paid' WHERE tenant_id=$1 AND id=$2",[tenant,a.invoiceId]);
+  const paymentId='pay_'+randomUUID();
+  await pool.query("INSERT INTO fmcc_billing_provider_payment(tenant_id,invoice_id,gateway_account_id,external_payment_id,status) VALUES($1,$2,$3,$4,'received')",[tenant,a.invoiceId,gatewayId,paymentId]);
+  payments.set(paymentId,{invoiceId:a.invoiceId,customer:f.payer,amount:29990});
+  current=new Date(f.end);
+  try{
+   await control('set_domain_clock',{now:current.getTime()});
+   const q=await svc.verifyMigration(context,auth(),productId,a.decisionId);expect(q.state).toBe('pending');expect(q.commandId).not.toBeNull();
+   expect(await svc.dispatch(context,auth(),productId,q.commandId!)).toMatchObject({state:'unknown'});
+   expect((await snapshot(f)).subscription).toMatchObject({planCode:'PRO'});
+   await expect(svc.retryExact(context,auth(),productId,q.commandId!)).rejects.toThrow('migration_reconciliation_required');
+   current=new Date(current.getTime()+10*60_000);await control('set_domain_clock',{now:current.getTime()});
+   expect(await svc.fenceMigration(context,auth(),productId,q.commandId!)).toMatchObject({state:'unknown'});
+   await expect(svc.replaceMigration(context,auth(),productId,{priorDecisionId:a.decisionId,input:{...input,operationId:randomUUID()}})).rejects.toThrow('migration_replacement_denied');
+   current=new Date(current.getTime()+10*60_000);await control('set_domain_clock',{now:current.getTime()});
+   expect(await svc.fenceMigration(context,auth(),productId,q.commandId!)).toMatchObject({state:'superseded'});
+   const old=await outbox(q.commandId!);expect(old.fence).toMatchObject({command_id:q.commandId,body_sha256:old.body_sha256});
+   const replacement=await svc.replaceMigration(context,auth(),productId,{priorDecisionId:a.decisionId,input:{...input,operationId:randomUUID()}});
+   expect(replacement.invoiceId).toBe(a.invoiceId);
+   expect((await pool.query("SELECT count(*)::int n FROM fmcc_billing_invoice WHERE tenant_id=$1 AND subscription_id=$2",[tenant,f.subscriptionId])).rows[0].n).toBe(2);
+   const fresh=await svc.verifyMigration(context,auth(),productId,replacement.decisionId);
+   expect(fresh.commandId).not.toBe(q.commandId);
+   loseCommitted=true;expect(await svc.dispatch(context,auth(),productId,fresh.commandId!)).toMatchObject({state:'unknown'});
+   expect((await snapshot(f)).subscription).toMatchObject({planCode:'PREMIUM',status:'ACTIVE',periodStart:f.end,periodEnd:input.periodEnd});
+   expect((await pool.query("SELECT plan_code FROM fmcc_billing_subscription WHERE id=$1",[f.subscriptionId])).rows[0].plan_code).toBe('PRO.C04_R1');
+   current=new Date(current.getTime()+10*60_000);await control('set_domain_clock',{now:current.getTime()});
+   expect(await svc.fenceMigration(context,auth(),productId,fresh.commandId!)).toMatchObject({state:'delivered',reviewRequired:null});
+   expect((await outbox(fresh.commandId!)).fence).toBeNull();
+   expect((await pool.query("SELECT plan_code FROM fmcc_billing_subscription WHERE id=$1",[f.subscriptionId])).rows[0].plan_code).toBe('PREMIUM.MIGRATION');
+   expect((await pool.query("SELECT mapping_id,last_revision FROM fmcc_atende_native_license_binding WHERE id=$1",[licenseId])).rows[0]).toEqual({mapping_id:target.id,last_revision:2});
+   const historic=(await outbox(initial.commandId)).receipt;
+   expect(await svc.reconcile(context,auth(),productId,initial.commandId)).toMatchObject({state:'delivered',reviewRequired:null});
+   expect((await outbox(initial.commandId)).receipt).toEqual(historic);
+   expect((await snapshot(f)).receipts).toHaveLength(3);
+  }finally{await control('set_domain_clock',{now:null});}
+ });
  it('C06 scheduled cancellation uses the same native outbox and authenticates the terminal receipt in both runtimes',async()=>{
   const f=await fixture(),initial=await queued(f);await service().dispatch(context,proof(),productId,initial.commandId);
   const policyId='c06_cancel_after_coverage',licenseId=initial.request.license_id;

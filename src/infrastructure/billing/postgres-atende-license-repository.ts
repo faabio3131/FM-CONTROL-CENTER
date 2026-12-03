@@ -1263,15 +1263,16 @@ export class PostgresAtendeLicenseRepository {
         amount_minor::text AS "amountMinor",currency,interval,status FROM fmcc_billing_product_plan
         WHERE tenant_id=$1 AND product_id=$2 ORDER BY created_at DESC,id DESC LIMIT 101`, [context.tenantId, productId])).rows;
       const invoices = (await client.query<AtendeLicenseOptions["invoices"][number]>(`SELECT i.id,i.customer_id AS "customerId",
-        c.external_customer_id AS "customerReference",i.subscription_id AS "subscriptionId",s.plan_code AS "planCode",
+        c.external_customer_id AS "customerReference",i.subscription_id AS "subscriptionId",COALESCE(d.terms->>'planCode',m.plan_code,s.plan_code) AS "planCode",
         i.amount_minor::text AS "amountMinor",i.currency,i.status,i.period_end AS "periodEnd",g.provider,
         i.gateway_account_id AS "gatewayAccountId",pay.status AS "paymentStatus",CASE WHEN c.external_customer_id ~ '^cus_[A-Za-z0-9_-]{1,128}$' THEN c.external_customer_id ELSE NULL END AS "providerCustomerRef",d.id AS "decisionId"
         FROM fmcc_billing_invoice i JOIN fmcc_billing_customer c ON c.tenant_id=i.tenant_id AND c.id=i.customer_id
         JOIN fmcc_billing_subscription s ON s.tenant_id=i.tenant_id AND s.id=i.subscription_id AND s.product_id=i.product_id AND s.customer_id=i.customer_id
         JOIN fmcc_billing_gateway_account g ON g.tenant_id=i.tenant_id AND g.id=i.gateway_account_id
         JOIN fmcc_billing_provider_payment pay ON pay.tenant_id=i.tenant_id AND pay.invoice_id=i.id
-        LEFT JOIN fmcc_atende_native_license_decision d ON d.tenant_id=i.tenant_id AND d.invoice_id=i.id AND d.operation_kind='GRANT'
-        WHERE i.tenant_id=$1 AND i.product_id=$2 ORDER BY i.created_at DESC,i.id DESC LIMIT 101`, [context.tenantId, productId])).rows;
+        LEFT JOIN fmcc_atende_native_license_decision d ON d.tenant_id=i.tenant_id AND d.product_id=i.product_id AND d.invoice_id=i.id AND d.operation_kind='GRANT'
+        LEFT JOIN fmcc_atende_native_license_mapping m ON m.tenant_id=i.tenant_id AND m.product_id=i.product_id AND m.id::text=d.terms->>'mappingId'
+        WHERE i.tenant_id=$1 AND i.product_id=$2 AND NOT EXISTS (SELECT 1 FROM fmcc_atende_native_license_decision md WHERE md.tenant_id=i.tenant_id AND md.product_id=i.product_id AND md.invoice_id=i.id AND md.operation_kind='MIGRATE_PLAN') ORDER BY i.created_at DESC,i.id DESC LIMIT 101`, [context.tenantId, productId])).rows;
       const rawSources = (await client.query<NativeLicenseSource & { name: string }>(`SELECT * FROM fmcc_source_definition
         WHERE tenant_id=$1 AND product_id=$2 AND source_type='atendevendeia-license-v1' ORDER BY name,id LIMIT 101`, [context.tenantId, productId])).rows;
       const sources = rawSources.filter(source => { try { validateNativeLicenseSource(source); return true; } catch { return false; } })
@@ -1296,9 +1297,23 @@ export class PostgresAtendeLicenseRepository {
         [context.tenantId,productId])).rows;
       const suspendDecisions=(await client.query(`SELECT id,command_id,proof_state,proof_outcome,terms FROM fmcc_atende_native_license_decision
         WHERE tenant_id=$1 AND product_id=$2 AND operation_kind='SUSPEND' ORDER BY created_at DESC,id DESC LIMIT 101`,[context.tenantId,productId])).rows;
+      const migrationBindings=(await client.query(`SELECT b.id,b.mapping_id,b.subscription_id,b.local_tenant_id,b.last_revision,b.period_end,b.lifecycle_status,b.review_required,
+        p.policy_id,p.version,p.enabled,p.source_mapping_id,p.target_mapping_id
+        FROM fmcc_atende_native_license_binding b LEFT JOIN LATERAL (SELECT policy_id,version,enabled,source_mapping_id,target_mapping_id
+          FROM fmcc_atende_native_migration_policy WHERE tenant_id=b.tenant_id AND product_id=b.product_id AND license_id=b.id ORDER BY version DESC LIMIT 1) p ON true
+        WHERE b.tenant_id=$1 AND b.product_id=$2 AND b.last_revision>0 ORDER BY b.created_at DESC,b.id DESC LIMIT 101`,[context.tenantId,productId])).rows;
+      const migrationDecisions=(await client.query(`SELECT d.id,d.command_id,d.license_id,d.invoice_id,d.proof_state,d.proof_outcome,
+        d.terms->'input' AS input,d.terms->>'periodStart' AS period_start,d.terms->>'periodEnd' AS period_end,
+        d.terms->>'amountMinor' AS amount_minor,d.terms#>>'{target,planBinding,local_plan_code}' AS target_plan,
+        i.status AS invoice_status,pay.status AS payment_status
+        FROM fmcc_atende_native_license_decision d JOIN fmcc_billing_invoice i ON i.tenant_id=d.tenant_id AND i.product_id=d.product_id AND i.id=d.invoice_id
+        LEFT JOIN fmcc_billing_provider_payment pay ON pay.tenant_id=i.tenant_id AND pay.invoice_id=i.id
+        WHERE d.tenant_id=$1 AND d.product_id=$2 AND d.operation_kind='MIGRATE_PLAN' ORDER BY d.created_at DESC,d.id DESC LIMIT 101`,
+        [context.tenantId,productId])).rows;
       const asOf = new Date(valid.rows[0].as_of).toISOString();
       await client.query("COMMIT");
       return { asOf, deliveryTotals, mappings: mappings.slice(0, 100), decisions: decisions.slice(0, 100), commands: commands.slice(0, 100), options,
+        migration:{bindings:migrationBindings.slice(0,100),decisions:migrationDecisions.slice(0,100),truncated:migrationBindings.length>100||migrationDecisions.length>100},
         suspension:{bindings:suspendBindings.slice(0,100),due:suspendDue.slice(0,100),decisions:suspendDecisions.slice(0,100),truncated:suspendBindings.length>100||suspendDue.length>100||suspendDecisions.length>100},
         lifecycle: {bindings:lifecycleBindings.slice(0,100),cancellations:cancellations.slice(0,100),truncated:lifecycleBindings.length>100||cancellations.length>100},
         truncated: { mappings: mappings.length > 100, decisions: decisions.length > 100, commands: commands.length > 100 } };

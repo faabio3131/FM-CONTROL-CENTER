@@ -433,7 +433,7 @@ export class PostgresProductBillingAuthorityRepository implements ProductBilling
           amountMinor: billingInvoices.amountMinor,
           currency: billingInvoices.currency,
           invoiceStatus: billingInvoices.status,
-          planCode: billingSubscriptions.planCode,
+          planCode: sql<string>`COALESCE((SELECT m.plan_code FROM fmcc_atende_native_license_decision d JOIN fmcc_atende_native_license_mapping m ON m.tenant_id=d.tenant_id AND m.product_id=d.product_id AND m.id::text=d.terms->>'mappingId' WHERE d.tenant_id=${billingInvoices.tenantId} AND d.product_id=${billingInvoices.productId} AND d.invoice_id=${billingInvoices.id} AND d.operation_kind='GRANT'), ${billingSubscriptions.planCode})`,
           gatewayAccountId: billingInvoices.gatewayAccountId,
           provider: billingGatewayAccounts.provider,
           environment: billingGatewayAccounts.environment,
