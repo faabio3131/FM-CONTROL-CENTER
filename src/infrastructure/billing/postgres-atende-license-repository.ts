@@ -63,7 +63,7 @@ interface CancellationDecisionRow extends DecisionBase { operation_kind: "CANCEL
 interface SuspensionDecisionRow extends DecisionBase { operation_kind:"SUSPEND"; invoice_id:string; terms:AtendeSuspensionInput }
 interface MigrationPolicyRow extends AtendeCancellationPolicy {source_mapping_id:string;target_mapping_id:string;target_offer_sha256:string}
 interface MigrationDecisionRow extends DecisionBase {operation_kind:"MIGRATE_PLAN";invoice_id:string;terms:AtendeMigrationTerms}
-interface RestorationDecisionRow extends DecisionBase {operation_kind:RestorationAction;invoice_id:string;terms:RestorationTerms}
+type RestorationDecisionRow = (DecisionBase & {operation_kind:"REACTIVATE";invoice_id:string;terms:RestorationTerms}) | (DecisionBase & {operation_kind:"REFUND_REVOKE";invoice_id:string;terms:RestorationTerms});
 type DecisionRow = GrantDecisionRow | CancellationDecisionRow | SuspensionDecisionRow | MigrationDecisionRow | RestorationDecisionRow;
 export interface RestorationClaim {claim:string;decision:RestorationDecisionRow;canonical:AtendeCanonical;snapshotHash:string}
 type RestorationResult={decisionId:string;commandId:string|null;state:string};
