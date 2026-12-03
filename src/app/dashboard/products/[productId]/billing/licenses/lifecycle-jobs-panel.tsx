@@ -70,6 +70,8 @@ export function LifecycleJobsPanel({productId,view,canWrite,locked,onRefresh}:{p
  {message?<p role={uncertain?"alert":"status"}>{message}</p>:null}
  <h3>Histórico de agendamentos</h3>
  {jobs?.items.length?<ul className={styles.records}>{jobs.items.map(j=><li key={j.id}><strong>{labels[j.kind]??j.kind} · {labels[j.state]??j.state}</strong><p>Licença {j.license_id} · tentativas {j.attempts}/12 · janela {dateLabel(j.run_at)} a {dateLabel(j.expires_at)} · próxima consulta {dateLabel(j.next_at)}</p>{j.command_id?<p>Comando {j.command_id} · consulte o recibo na fila.</p>:null}
+ {j.recoverExpired?<p>Recuperação autorizada: uma substituição, até {dateLabel(j.expires_at)}.{j.recoveryFailures? " Falhas de recuperação: "+j.recoveryFailures+"/12.":""}{j.recoveryFailures===12?" Limite atingido — revisão necessária.":""}</p>:null}
+ {j.recoveryOf?<p>Substituição do agendamento {j.recoveryOf}; não cria nova cobrança.</p>:null}
  {writable&&!review&&j.state==="pending"?<button type="button" className="button" disabled={locked||busy||!refOk(approval)} onClick={()=>{setReview({action:"cancel_lifecycle_job",label:"Cancelar "+j.id,input:{jobId:j.id,approvalReference:approval}});setPassword("");setUncertain(false);setMessage("");}}>Revisar cancelamento de agendamento</button>:null}</li>)}</ul>:<p>Nenhum agendamento nesta consulta.</p>}
  </section>;
 }

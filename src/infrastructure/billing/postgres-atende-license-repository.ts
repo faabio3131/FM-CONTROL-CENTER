@@ -1431,7 +1431,10 @@ export class PostgresAtendeLicenseRepository {
       FROM fmcc_atende_native_lifecycle_job j
       JOIN fmcc_atende_native_license_outbox o ON o.tenant_id=j.tenant_id AND o.product_id=j.product_id AND o.license_id=j.license_id AND o.id=j.command_id
       JOIN fmcc_atende_native_license_decision d ON d.tenant_id=o.tenant_id AND d.product_id=o.product_id AND d.id=o.decision_id
+      LEFT JOIN LATERAL (SELECT count(*)::int n,max(occurred_at) last_attempt FROM fmcc_audit_event
+        WHERE tenant_id=j.tenant_id AND resource_id=j.id::text AND action='atende.license.lifecycle_recovery_failed') failure ON true
       WHERE j.tenant_id=$1 AND j.state='admitted' AND j.input->'recoverExpired'='true'::jsonb AND j.expires_at>$2
+        AND failure.n<12 AND (failure.last_attempt IS NULL OR failure.last_attempt<=$2::timestamptz-interval '15 minutes')
         AND o.operation_kind IN ('SUSPEND','MIGRATE_PLAN','REACTIVATE','REFUND_REVOKE') AND o.receipt IS NULL
         AND d.verified_at<$2::timestamptz-interval '5 minutes'
         AND ((o.state IN ('pending','blocked') AND o.attempts=0 AND o.claim_token IS NULL AND o.lease_until IS NULL)
@@ -1495,6 +1498,18 @@ export class PostgresAtendeLicenseRepository {
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$8)`,[id,j.tenant_id,productId,j.license_id,j.actor_id,input,nativeFingerprint(input),input.runAt,input.expiresAt]);
       await this.audit(tx,context,"lifecycle_recovery_scheduled",id);
       return {jobId:id,state:"pending"};
+    });
+  }
+  async recordRecoveryFailure(context:TenantContext,productId:string,jobId:string,now:Date,error:string){
+    return this.tx(async tx=>{
+      await this.lock(tx,context.tenantId,productId);
+      const j=(await tx.query<LifecycleJobRow>("SELECT * FROM fmcc_atende_native_lifecycle_job WHERE tenant_id=$1 AND product_id=$2 AND id=$3 FOR UPDATE",[context.tenantId,productId,jobId])).rows[0];
+      if(!j||j.input.recoverExpired!==true||j.state!=="admitted")return;
+      const q=(await tx.query<{n:number;last_attempt:Date|null}>("SELECT count(*)::int n,max(occurred_at) last_attempt FROM fmcc_audit_event WHERE tenant_id=$1 AND resource_id=$2 AND action='atende.license.lifecycle_recovery_failed'",[context.tenantId,j.id])).rows[0];
+      if(q.n>=12||q.last_attempt&&now.getTime()-q.last_attempt.getTime()<900000)return;
+      await tx.query(`INSERT INTO fmcc_audit_event(id,tenant_id,actor_id,actor_type,action,resource_type,resource_id,result,correlation_id,metadata,occurred_at)
+        VALUES($1,$2,$3,'user','atende.license.lifecycle_recovery_failed','atende_license_job',$4,'failure',$5,$6,$7)`,
+        [randomUUID(),context.tenantId,context.userId,j.id,context.correlationId,{productId,commandId:j.command_id,reason:/^[a-z_]{1,80}$/.test(error)?error:"lifecycle_recovery_unavailable",attempt:q.n+1},now]);
     });
   }
   async blockBeforeDelivery(context: TenantContext, productId: string, commandId: string, code: string): Promise<void> {
@@ -1732,8 +1747,11 @@ export class PostgresAtendeLicenseRepository {
       const restorationDecisions=(await client.query(`SELECT id,command_id,license_id,invoice_id,operation_kind action,proof_state,proof_outcome,
         terms->'input' input,created_at FROM fmcc_atende_native_license_decision WHERE tenant_id=$1 AND product_id=$2
         AND operation_kind IN ('REACTIVATE','REFUND_REVOKE') ORDER BY created_at DESC,id DESC LIMIT 101`,[context.tenantId,productId])).rows;
-      const jobs=(await client.query(`SELECT id,license_id,input,state,attempts,run_at,expires_at,next_at,command_id,last_error
-        FROM fmcc_atende_native_lifecycle_job WHERE tenant_id=$1 AND product_id=$2 ORDER BY created_at DESC,id DESC LIMIT 101`,[context.tenantId,productId])).rows;
+      const jobs=(await client.query(`SELECT j.id,j.license_id,j.input,j.state,j.attempts,j.run_at,j.expires_at,j.next_at,j.command_id,j.last_error,
+        COALESCE(failure.n,0)::int recovery_failures,failure.last_attempt recovery_last_attempt
+        FROM fmcc_atende_native_lifecycle_job j LEFT JOIN LATERAL (
+          SELECT count(*)::int n,max(occurred_at) last_attempt FROM fmcc_audit_event WHERE tenant_id=j.tenant_id AND resource_id=j.id::text AND action='atende.license.lifecycle_recovery_failed'
+        ) failure ON true WHERE j.tenant_id=$1 AND j.product_id=$2 ORDER BY j.created_at DESC,j.id DESC LIMIT 101`,[context.tenantId,productId])).rows;
       const asOf = new Date(valid.rows[0].as_of).toISOString();
       await client.query("COMMIT");
       return { asOf, deliveryTotals, mappings: mappings.slice(0, 100), decisions: decisions.slice(0, 100), commands: commands.slice(0, 100), options,

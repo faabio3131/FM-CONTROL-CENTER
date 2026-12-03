@@ -333,7 +333,11 @@ export class AtendeNativeLicenseService {
           }
           await authority();
           recovery.push(await this.repository.recoverExpiredJob(context,item.productId,item.jobId,item.commandId,this.clock()));
-        }catch{recovery.push({jobId:item.jobId,state:"needs_attention"});}
+        }catch(e){
+          try{await this.repository.recordRecoveryFailure(context,item.productId,item.jobId,this.clock(),e instanceof AtendeLicenseDenied?e.code:"lifecycle_recovery_unavailable");}
+          catch{/* No successful operation is inferred if audit storage is unavailable. */}
+          recovery.push({jobId:item.jobId,state:"needs_attention"});
+        }
       }
     }
     return { processed: results.length, results, ...(jobs.length?{jobs}:{}),...(recovery.length?{recovery}:{}) };

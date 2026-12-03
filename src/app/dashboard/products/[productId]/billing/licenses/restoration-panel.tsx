@@ -54,7 +54,7 @@ export function RestorationPanel({productId,view,canWrite,locked,onRefresh}:{pro
     message="Decisão retirada antes do envio. Nova decisão exige nova prova da mesma fatura.";
    }else{
     if(typeof r.decisionId!=="string"||typeof r.state!=="string")throw Error("not_confirmed");
-    if(r.state==="needs_attention"&&r.commandId===null)message="Evidência financeira ainda não confirmada; nenhum comando admitido.";
+    if(r.state==="needs_attention"&&r.commandId===null)message="Evidência financeira ainda não confirmada; nenhum comando admitido. Estorno parcial, pendente ou chargeback exige revisão financeira sem alterar a licença.";
     else if(typeof r.commandId==="string"&&["pending","processing","unknown","delivered","blocked","superseded"].includes(r.state))message="Decisão registrada: "+(deliveryLabels[r.state]??r.state)+". Consulte a fila.";
     else throw Error("not_confirmed");
    }

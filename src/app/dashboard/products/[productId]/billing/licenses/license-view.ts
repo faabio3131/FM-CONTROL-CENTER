@@ -41,7 +41,7 @@ export interface AtendeLicenseView {
   truncated: { mappings: boolean; decisions: boolean; commands: boolean };
   mappings: LicenseMappingView[]; decisions: LicenseDecisionView[]; commands: LicenseCommandView[];
   options: LicenseOptions;
-  jobs?:{items:{id:string;license_id:string;kind:string;state:string;attempts:number;run_at:string;expires_at:string;next_at:string;command_id:string|null;last_error:string|null}[];truncated:boolean};
+  jobs?:{items:{id:string;license_id:string;kind:string;state:string;attempts:number;run_at:string;expires_at:string;next_at:string;command_id:string|null;last_error:string|null;recoverExpired?:boolean;recoveryFailures?:number;recoveryLastAttempt?:string|null;recoveryOf?:string|null}[];truncated:boolean};
   restoration?:{
     bindings:{id:string;local_tenant_id:string;last_revision:number;lifecycle_status:string;period_end:string|null;review_required:string|null;action:RestorationAction;policy_id:string|null;version:number|null;enabled:boolean|null;invoice_id:string|null;invoice_status:string|null;payment_status:string|null;invoice_period_end:string|null;amount_minor:string|null}[];
     decisions:{id:string;command_id:string;license_id:string;invoice_id:string;action:RestorationAction;proof_state:string;proof_outcome:string|null;input:RestorationInput;created_at:string}[];
@@ -110,7 +110,10 @@ export function readAtendeLicenseView(value: unknown, observedAt?: number): Aten
       const i=record(j.input),o=record(i.operation),kind=string(o.kind);
       if(!["RENEW_PROOF","MIGRATION_PROOF","SUSPEND","RESTORATION"].includes(kind))return invalid();
       const action=kind==="RESTORATION"?restorationAction(record(o.input).action):kind;
-      return {id:string(j.id),license_id:string(j.license_id),kind:action,state:string(j.state),attempts:integer(j.attempts),run_at:date(j.run_at),expires_at:date(j.expires_at),next_at:date(j.next_at),command_id:nullableString(j.command_id),last_error:nullableString(j.last_error)};
+      return {id:string(j.id),license_id:string(j.license_id),kind:action,state:string(j.state),attempts:integer(j.attempts),run_at:date(j.run_at),expires_at:date(j.expires_at),next_at:date(j.next_at),command_id:nullableString(j.command_id),last_error:nullableString(j.last_error),
+        ...(i.recoverExpired===undefined?{}:{recoverExpired:boolean(i.recoverExpired)}),
+        ...(j.recovery_failures===undefined?{}:{recoveryFailures:integer(j.recovery_failures),recoveryLastAttempt:nullableDate(j.recovery_last_attempt)}),
+        recoveryOf:typeof i.approvalReference==="string"&&i.approvalReference.startsWith("recovery:")?i.approvalReference.slice(9):null};
     }),truncated:boolean(jobs.truncated)}}:{}),
     ...(restoration?{restoration:{
       bindings:rows(restoration.bindings,b=>({id:string(b.id),local_tenant_id:string(b.local_tenant_id),last_revision:integer(b.last_revision),

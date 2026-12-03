@@ -5,6 +5,32 @@ import { resolveGatewaySecret } from "./secret-resolver";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const origins = { sandbox: "https://api-sandbox.asaas.com", production: "https://api.asaas.com" };
 
+/** Provider full reversal requires both its terminal payment status and the
+ * exact sum of completed refund entries. A partial, disputed, pending or
+ * ambiguous refund is not proof to revoke contracted rights.
+ * https://docs.asaas.com/docs/estornos */
+function completedFullRefund(refunds:unknown,amountMinor:number):boolean{
+  if(!Array.isArray(refunds)||refunds.length<1||refunds.length>1000)return false;
+  let total=0;const seen=new Set<string>();
+  for(const entry of refunds){
+    if(!entry||typeof entry!=="object"||Array.isArray(entry))return false;
+    const item=entry as Record<string,unknown>;
+    if(item.status==="CANCELLED")continue;
+    if(item.status!=="DONE"||typeof item.value!=="number"||!Number.isFinite(item.value))return false;
+    const cents=Math.round(item.value*100);
+    if(!Number.isSafeInteger(cents)||cents<=0||Math.abs(item.value*100-cents)>0.001)return false;
+    // These references are optional in the provider contract. If the same
+    // identity or an indistinguishable entry repeats, fail closed rather than
+    // counting it twice. No receipt URLs or payer data are persisted.
+    const identity=typeof item.endToEndIdentifier==="string"&&item.endToEndIdentifier.trim()?
+      "e2e:"+item.endToEndIdentifier:typeof item.id==="string"&&item.id.trim()?"id:"+item.id:
+      JSON.stringify([item.dateCreated??null,cents,item.transactionReceiptUrl??null]);
+    if(seen.has(identity))return false;seen.add(identity);
+    total+=cents;if(!Number.isSafeInteger(total)||total>amountMinor)return false;
+  }
+  return total===amountMinor;
+}
+
 /** Native read-only PSP adapter. Only authenticated GET of the exact canonical
  * payment can yield settled_verified. It never normalizes CONFIRMED to RECEIVED
  * and does not mutate the generic invoice/payment reconciliation path. */
@@ -53,7 +79,7 @@ export class AsaasAtendePaymentReadOnlyClient implements AtendePaymentReadbackPo
         (!Array.isArray(payment.refunds) || (payment.refunds.length > 0 && payment.status !== "REFUNDED")))) return "needs_attention";
       if (payment.status === "RECEIVED") return "settled_verified";
       if (payment.status === "PENDING" || payment.status === "OVERDUE") return "unpaid_verified";
-      if (payment.status === "REFUNDED") return "reversed_verified";
+      if (payment.status === "REFUNDED") return completedFullRefund(payment.refunds,expected.amountMinor)?"reversed_verified":"needs_attention";
       return "needs_attention";
     } catch { throw new AtendePaymentReadbackDenied(); }
   }

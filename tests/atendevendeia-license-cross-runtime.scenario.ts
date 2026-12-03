@@ -29,14 +29,15 @@ const env={...process.env,FM_COMMAND_PLATFORM_ORGANIZATION_ID:tenant,FMCC_ATENDE
 const originalCorporate=process.env.FM_COMMAND_PLATFORM_ORGANIZATION_ID;
 const originalEnabled=process.env.FMCC_ATENDEVENDEIA_LICENSE_ENABLED,originalRegistry=process.env.FMCC_ATENDEVENDEIA_LICENSE_BINDINGS_FILE;
 let productId:string,sourceId:string,gatewayId:string,mappingId:string,origin='',server:ChildProcess|undefined;
-const payments=new Map<string,{invoiceId:string;customer:string;amount:number;status?:string;dueDate?:string}>();
+const payments=new Map<string,{invoiceId:string;customer:string;amount:number;status?:string;dueDate?:string;refunds?:unknown;chargeback?:unknown}>();
 let paymentGets=0;
 const paymentClient=new AsaasAtendePaymentReadOnlyClient(async()=> 'SYNTHETIC_C04_ASAAS_NEVER_PRODUCTION',
  (async(input,init)=>{
   const url=new URL(String(input));expect(url.protocol).toBe('https:');expect(init?.method??'GET').toBe('GET');
   const id=url.pathname.split('/').at(-1)!,row=payments.get(id);if(!row)throw Error('Unexpected synthetic payment');paymentGets++;
   return new Response(JSON.stringify({id,customer:row.customer,externalReference:row.invoiceId,value:row.amount/100,
-   billingType:'PIX',deleted:false,status:row.status??'RECEIVED',...(row.dueDate?{dueDate:row.dueDate}:{})}),{status:200,headers:{'content-type':'application/json'}});
+   billingType:'PIX',deleted:false,status:row.status??'RECEIVED',...(row.dueDate?{dueDate:row.dueDate}:{}),
+   ...(row.refunds===undefined?{}:{refunds:row.refunds}),...(row.chargeback===undefined?{}:{chargeback:row.chargeback})}),{status:200,headers:{'content-type':'application/json'}});
  }) as typeof fetch);
 function proof(){return {userId:context.userId,verifiedAt:new Date()};}
 function service(fetcher?:typeof fetch){return new AtendeNativeLicenseService(repository,paymentClient,new AtendeLicenseTransport({fetcher:fetcher??fetch}),()=>new Date(),env);}
@@ -468,7 +469,16 @@ describe('C04 actual Command sender ↔ Atende HTTPS + PostgreSQL + Firestore',(
     await pool.query("UPDATE fmcc_billing_invoice SET status='refunded' WHERE tenant_id=$1 AND id=$2",[tenant,next.invoiceId]);
     await pool.query("UPDATE fmcc_billing_provider_payment SET status='refunded' WHERE tenant_id=$1 AND invoice_id=$2",[tenant,next.invoiceId]);
     expect((await svc.requestRestoration(context,auth(),productId,refund)).state).toBe('needs_attention');
-    payments.set(next.paymentId,{invoiceId:next.invoiceId,customer:next.payer,amount:14990,status:'REFUNDED',dueDate});
+    // Contradictory canonical status cannot turn partial or disputed money into a revocation.
+    for(const evidence of [{status:'PARTIALLY_REFUNDED',refunds:[{status:'DONE',value:10}]},
+      {status:'CHARGEBACK_REQUESTED',chargeback:{}},{status:'REFUNDED',refunds:[{status:'PENDING',value:149.90}]},
+      {status:'REFUNDED',refunds:[{status:'DONE',value:10}]}]){
+      payments.set(next.paymentId,{invoiceId:next.invoiceId,customer:next.payer,amount:14990,dueDate,...evidence});
+      expect((await svc.requestRestoration(context,auth(),productId,refund)).state).toBe('needs_attention');
+      expect((await snapshot(f)).subscription).toMatchObject({status:'ACTIVE'});
+    }
+    payments.set(next.paymentId,{invoiceId:next.invoiceId,customer:next.payer,amount:14990,status:'REFUNDED',dueDate,
+      refunds:[{status:'DONE',value:49.90,dateCreated:'2026-12-02 10:00:00'},{status:'DONE',value:100,dateCreated:'2026-12-02 11:00:00'}]});
     const revoke=await svc.requestRestoration(context,auth(),productId,refund);expect(revoke.state).toBe('pending');
     loseReceipt=true;expect(await svc.dispatch(context,auth(),productId,revoke.commandId!)).toMatchObject({state:'unknown'});
     expect((await snapshot(f)).subscription).toMatchObject({status:'CANCELLED',periodStart:f.end,periodEnd});
@@ -507,7 +517,7 @@ describe('C04 actual Command sender ↔ Atende HTTPS + PostgreSQL + Firestore',(
   await svc.scheduleLifecycleJob(context,auth(),productId,input);
   await pool.query("UPDATE fmcc_billing_invoice SET status='refunded' WHERE id=$1",[f.invoiceId]);
   await pool.query("UPDATE fmcc_billing_provider_payment SET status='refunded' WHERE invoice_id=$1",[f.invoiceId]);
-  payments.set(f.paymentId,{invoiceId:f.invoiceId,customer:f.payer,amount:14990,status:'REFUNDED'});
+  payments.set(f.paymentId,{invoiceId:f.invoiceId,customer:f.payer,amount:14990,status:'REFUNDED',refunds:[{status:'DONE',value:149.90}]});
   try{
     await control('set_domain_clock',{now:current.getTime()});
     const first=await svc.runWorker(),job=first.jobs?.find(j=>j.jobId===input.operationId);
