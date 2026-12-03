@@ -73,3 +73,19 @@ Testes novos: PG concorrência/retirada/reautorização, cross-runtime worker HT
 ## C06 — recuperação da prova de renovação (candidata)
 
 Extensão opt-in do agendamento RENEW_PROOF: apenas comando GRANT de renovação não tentado, com prova anteriormente confirmada e vencida, dentro da janela persistida e com vinculação/revisão/predecessor íntegros. Nova leitura autenticada usa a decisão, fatura, UUID e bytes originais. Nenhuma segunda licença, cobrança, substituição ou retry de apply incerto. Autorização, orçamento (12 tentativas com intervalo de 15 min), identidade e ausência de I/O são rechecados transacionalmente; uma renovação de prova bem-sucedida encerra a recuperação automática autorizada. Tentativas e conclusão auditadas. Revogação do consentimento ou expiração durante a leitura impedem finalização. Teste PostgreSQL dirigido publicado; gates no novo HEAD ainda pendentes. Sem merge/deploy ou operação real.
+
+## C06 — matriz de aceite de engenharia (03/12/2026)
+Baseline comprovada: Command `67b2dacc7ae9700a6bf8117a1b82b355c3cd4813`, seis gates concluídos SUCCESS, jobs e logs consultados. Foundation [47039666338](https://github.com/faabio3131/FM-CONTROL-CENTER/actions/runs/47039666338): 1807 testes aprovados, 30 skips registrados, 24 Playwright aprovados. Cognitive [47039666337](https://github.com/faabio3131/FM-CONTROL-CENTER/actions/runs/47039666337): 1807 aprovados, 30 skips. PG [47039666361](https://github.com/faabio3131/FM-CONTROL-CENTER/actions/runs/47039666361): suíte nativa 37 testes, certificação isolada. C04 [47039666333](https://github.com/faabio3131/FM-CONTROL-CENTER/actions/runs/47039666333): 22 protocolo + 19 cross-runtime; C08 [47039666365](https://github.com/faabio3131/FM-CONTROL-CENTER/actions/runs/47039666365): 33 + 6. F21 [47039666392](https://github.com/faabio3131/FM-CONTROL-CENTER/actions/runs/47039666392): prontidão, segurança e restauração. Atende #49 HEAD `3971b45eb25c5b395b1639ee426994ef205cbb30`, Project Validation 47018882339 SUCCESS; gate NFCore 47018882174 skipped, não certificado neste escopo. Main Command comparada, candidata 52 commits à frente, zero atrás antes desta alteração.
+
+| Aceite | Evidência baseline | Situação da candidata seguinte |
+|---|---|---|
+| Renovação: fatura, prova, UUID congelado | PG nativo, C04, Foundation | testes positivos verdes na baseline; retestar |
+| Migração, suspensão, cancelamento, reativação, revogação integral | PG nativo + C04 HTTPS/Firestore + Playwright | retestar cumulativamente |
+| Retirada/fence, recibo tardio, resultado incerto, agenda idempotente | PG nativo + C04 + browser | retestar cumulativamente |
+| Renovação: expiração/revogação durante readback, concorrência, opt-in, tenant, apply incerto | casos negativos PG novos | NOT_TESTED no novo HEAD |
+| Orçamento de recuperação | corrigida lacuna: falhas pré-claim contabilizadas no mesmo teto de 12, sem contar duas vezes uma leitura admitida | novo teste PG; NOT_TESTED |
+| Jornada administrativa de nova prova e histórico | novos testes de navegador de opt-in/step-up, comando não confirmado e orçamento | NOT_TESTED |
+| Lint, tipos, build, migrações descartáveis, segurança, regressão | seis gates baseline SUCCESS | novo HEAD requer seis gates e logs |
+| Revisão independente integral | Claude Code | pendente após construção verde |
+
+Não confundir recuperação de prova com segunda licença ou execução de reembolso; estorno integral confirmado é única revogação automática atualmente autorizada. Sem merge, deploy, flags, PSP real ou homologação externa. Próximo passo: validar novo HEAD, corrigir se necessário, reconciliar skips com gate isolado e finalizar matriz de aceite com evidências exatas; C07 bloqueada.

@@ -41,7 +41,7 @@ export interface AtendeLicenseView {
   truncated: { mappings: boolean; decisions: boolean; commands: boolean };
   mappings: LicenseMappingView[]; decisions: LicenseDecisionView[]; commands: LicenseCommandView[];
   options: LicenseOptions;
-  jobs?:{items:{id:string;license_id:string;kind:string;state:string;attempts:number;run_at:string;expires_at:string;next_at:string;command_id:string|null;last_error:string|null;recoverExpired?:boolean;recoveryFailures?:number;recoveryLastAttempt?:string|null;recoveryOf?:string|null;recoveryDisabled?:boolean;recoveryCompleted?:boolean}[];truncated:boolean};
+  jobs?:{items:{id:string;license_id:string;kind:string;state:string;attempts:number;run_at:string;expires_at:string;next_at:string;command_id:string|null;last_error:string|null;recoverExpired?:boolean;recoveryFailures?:number;recoveryLastAttempt?:string|null;recoveryOf?:string|null;recoveryDisabled?:boolean;recoveryCompleted?:boolean;renewalRecoveryAttempts?:number}[];truncated:boolean};
   restoration?:{
     bindings:{id:string;local_tenant_id:string;last_revision:number;lifecycle_status:string;period_end:string|null;review_required:string|null;action:RestorationAction;policy_id:string|null;version:number|null;enabled:boolean|null;invoice_id:string|null;invoice_status:string|null;payment_status:string|null;invoice_period_end:string|null;amount_minor:string|null}[];
     decisions:{id:string;command_id:string;license_id:string;invoice_id:string;action:RestorationAction;proof_state:string;proof_outcome:string|null;input:RestorationInput;created_at:string}[];
@@ -115,6 +115,7 @@ export function readAtendeLicenseView(value: unknown, observedAt?: number): Aten
         ...(j.recovery_failures===undefined?{}:{recoveryFailures:integer(j.recovery_failures),recoveryLastAttempt:nullableDate(j.recovery_last_attempt)}),
         ...(j.recovery_disabled===undefined?{}:{recoveryDisabled:boolean(j.recovery_disabled)}),
         ...(j.recovery_completed===undefined?{}:{recoveryCompleted:boolean(j.recovery_completed)}),
+        ...(j.renewal_recovery_attempts===undefined?{}:{renewalRecoveryAttempts:integer(j.renewal_recovery_attempts)}),
         recoveryOf:typeof i.approvalReference==="string"&&i.approvalReference.startsWith("recovery:")?i.approvalReference.slice(9):null};
     }),truncated:boolean(jobs.truncated)}}:{}),
     ...(restoration?{restoration:{

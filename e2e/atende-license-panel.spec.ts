@@ -506,3 +506,38 @@ test("C06 reativação e revogação administrativas mantêm fatura, identidade 
  expect(await page.evaluate(()=>({local:localStorage.length,session:sessionStorage.length}))).toEqual({local:0,session:0});
  expect(errors.filter(e=>!e.includes("503"))).toEqual([]);
 });
+
+test("C06 renewal recovery explicit opt-in, exact decision and step-up",async({page})=>{
+ const view=licenseUiFixture(),writes:Record<string,unknown>[]=[];
+ view.capabilities.jobsEnabled=true;view.capabilities.recoveryEnabled=true;view.jobs={items:[],truncated:false};
+ const decision=uiDecision();decision.terms.lifecycleOperation="RENEW";view.decisions=[decision];
+ const errors=await mount(page,view,{post:async(route,body)=>{writes.push(body);const i=body.input as {operationId:string};return route.fulfill({status:200,json:{result:{jobId:i.operationId,state:"pending"}}});}});
+ const section=page.getByRole("region",{name:"Agendamentos comerciais"});
+ await section.getByLabel("Operação comercial agendada",{exact:true}).selectOption("renew:"+decision.id);
+ await section.getByLabel("Início do agendamento (UTC)").fill("2026-12-02T12:00");
+ await section.getByLabel("Fim do agendamento (UTC)").fill("2026-12-03T12:00");
+ await section.getByLabel("Referência de aprovação do agendamento").fill("approval:renew");
+ const checkbox=section.getByRole("checkbox",{name:/Autorizar uma recuperação automática/});
+ await expect(checkbox).not.toBeChecked();await checkbox.check();
+ await section.getByRole("button",{name:"Revisar agendamento comercial",exact:true}).click();
+ await expect(section.getByText("Nova prova do mesmo comando não tentado, sem nova cobrança",{exact:true})).toBeVisible();
+ await expect(section.getByRole("button",{name:"Confirmar agendamento",exact:true})).toBeDisabled();
+ expect(writes).toHaveLength(0);
+ await section.getByLabel("Senha FM para agendamento").fill("test-only-password");
+ await section.getByRole("button",{name:"Confirmar agendamento",exact:true}).click();
+ await expect(section.getByText("Agendamento registrado: Agendado.",{exact:true})).toBeVisible();
+ expect(writes).toHaveLength(1);expect(writes[0]).toMatchObject({action:"schedule_lifecycle_job",input:{licenseId:decision.license_id,recoverExpired:true,operation:{kind:"RENEW_PROOF",decisionId:decision.id}}});
+ expect(await page.evaluate(()=>({local:localStorage.length,session:sessionStorage.length}))).toEqual({local:0,session:0});
+ expect(errors).toEqual([]);
+});
+test("C06 renewal history distinguishes proof, exhausted budget and delivery",async({page})=>{
+ const view=licenseUiFixture();view.capabilities.jobsEnabled=true;view.capabilities.recoveryEnabled=true;
+ const common={license_id:uiId(11),kind:"RENEW_PROOF",state:"admitted",attempts:1,run_at:view.asOf,expires_at:"2026-12-03T12:00:00.000Z",next_at:view.asOf,command_id:uiId(13),last_error:null,recoverExpired:true};
+ view.jobs={truncated:false,items:[{...common,id:uiId(71),recoveryCompleted:true,renewalRecoveryAttempts:1},{...common,id:uiId(72),renewalRecoveryAttempts:12}]};
+ await mount(page,view);
+ const section=page.getByRole("region",{name:"Agendamentos comerciais"});
+ await expect(section.getByText(/Nova prova confirmada no comando original/)).toBeVisible();
+ await expect(section.getByText(/Tentativas de nova prova: 12\/12.*Limite atingido/)).toBeVisible();
+ await expect(section.getByText(/Comando admitido \(não confirma entrega\)/)).toHaveCount(2);
+ await expect(section.getByRole("button",{name:"Revisar desativação da recuperação automática"})).toHaveCount(1);
+});

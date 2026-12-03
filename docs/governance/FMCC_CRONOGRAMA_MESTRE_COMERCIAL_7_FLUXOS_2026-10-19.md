@@ -67,3 +67,5 @@ Arquivos do repo: src/infrastructure/db/billing-schema.ts; src/app/dashboard/sub
 
 ## Checkpoint C06 — 02/12/2026
 C05 certificada 197/197 etapas pós-merge. C06 autorizada e em construção: [checkpoint nativo](C06_ATENDEVENDEIA_LIFECYCLE_CHECKPOINT_2026-12-02.md). Renovação paga explícita em candidata, demais transições e jobs pendentes; não marcar C06 concluída antes dos gates integrais. C07 permanece bloqueada.
+
+Continuidade 03/12/2026: candidata C06 de referência `67b2dacc7ae9700a6bf8117a1b82b355c3cd4813` com 6/6 gates aprovados. A matriz atualizada no checkpoint nativo registra ampliação de negativos PostgreSQL, E2E da renovação e orçamento de recuperação; novo HEAD requer certificação cumulativa. C06 não encerrada; C07 bloqueada. Certificação independente pelo Claude Code após construção interna verde.

@@ -617,6 +617,76 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
     expect((await pool.query("SELECT count(*)::int n FROM fmcc_billing_invoice WHERE tenant_id=$1 AND subscription_id=$2",[tenant,f.subscriptionId])).rows[0].n).toBe(2);
     expect((await pool.query("SELECT last_revision FROM fmcc_atende_native_license_binding WHERE id=$1",[frozen.license_id])).rows[0].last_revision).toBe(2);
   });
+  async function renewalRecoveryFixture(windowMs=86400000,recoverExpired=true){
+    const f=await fixture(),first=await queued(f);await service().dispatch(context,proof,productId,first.commandId);
+    const next=await nextInvoice(f),end="2027-02-01T00:00:00.000Z",at=new Date("2027-01-02T00:00:00.000Z");
+    await pool.query("UPDATE fmcc_billing_invoice SET period_end=$3 WHERE tenant_id=$1 AND id=$2",[tenant,next.invoiceId,end]);
+    const svc=service(delivering,paid,()=>at),auth={...proof,verifiedAt:at};
+    const d=await svc.prepare(context,auth,productId,{...terms(next),periodStart:"2027-01-01T00:00:00.000Z",periodEnd:end,lifecycleOperation:"RENEW"});
+    const input={operationId:randomUUID(),licenseId:d.license_id,runAt:at.toISOString(),expiresAt:new Date(at.getTime()+windowMs).toISOString(),
+      approvalReference:"approval:renew-recovery-negative",recoverExpired,operation:{kind:"RENEW_PROOF" as const,decisionId:d.id}};
+    await repository.scheduleLifecycleJob(context,productId,input,at);
+    const job=await repository.claimLifecycleJob(context,at);expect(job?.id).toBe(input.operationId);
+    const q=await svc.verifyAndQueue(context,auth,productId,d.id);await repository.finishLifecycleJob(context,job!,at,null);
+    const worker={...context,userId:"system-atende-license-worker"};
+    return {f,next,d,input,at,worker,commandId:q.commandId!,jobId:input.operationId,expired:new Date(at.getTime()+300001)};
+  }
+  it("C06 renewal recovery rejects expired approval and concurrent claims, and cannot finish after withdrawal",async()=>{
+    const x=await renewalRecoveryFixture();
+    await repository.blockBeforeDelivery(context,productId,x.commandId,"fresh_settlement_required");
+    const claims=await Promise.allSettled([repository.claimProof(x.worker,productId,x.d.id,x.expired,x.jobId),repository.claimProof(x.worker,productId,x.d.id,x.expired,x.jobId)]);
+    const winners=claims.flatMap(c=>c.status==="fulfilled"?[c.value]:[]);
+    expect(winners).toHaveLength(1);
+    await repository.disableLifecycleRecovery(context,productId,{jobId:x.jobId,approvalReference:"approval:withdraw"},x.expired);
+    await expect(repository.completeProof(x.worker,winners[0],"settled_verified",x.expired)).rejects.toThrow("lifecycle_recovery_denied");
+    expect((await repository.renewalRecoveryPending(tenant,x.expired)).some(j=>j.jobId===x.jobId)).toBe(false);
+    expect(await outbox(x.commandId)).toMatchObject({state:"blocked",attempts:0,receipt:null});
+    const y=await renewalRecoveryFixture(310000);
+    await repository.blockBeforeDelivery(context,productId,y.commandId,"fresh_settlement_required");
+    const claim=await repository.claimProof(y.worker,productId,y.d.id,y.expired,y.jobId);
+    const cutoff=new Date(y.input.expiresAt);
+    await expect(repository.completeProof(y.worker,claim,"settled_verified",cutoff)).rejects.toThrow("lifecycle_recovery_denied");
+    expect((await repository.renewalRecoveryPending(tenant,cutoff)).some(j=>j.jobId===y.jobId)).toBe(false);
+    expect(await outbox(y.commandId)).toMatchObject({state:"blocked",attempts:0,receipt:null});
+  });
+  it("C06 renewal recovery excludes absent consent, foreign scope and uncertain apply",async()=>{
+    const a=await renewalRecoveryFixture(86400000,false);
+    await repository.blockBeforeDelivery(context,productId,a.commandId,"fresh_settlement_required");
+    await expect(repository.claimProof(a.worker,productId,a.d.id,a.expired,a.jobId)).rejects.toThrow("lifecycle_recovery_denied");
+    const x=await renewalRecoveryFixture();
+    await expect(repository.claimProof({...x.worker,tenantId:foreignTenant},foreignProduct,x.d.id,x.expired,x.jobId)).rejects.toThrow();
+    const claim=await repository.claimDelivery(x.worker,productId,x.commandId,"apply",x.at);
+    await repository.finishDelivery(x.worker,claim,null,x.at);
+    expect(await outbox(x.commandId)).toMatchObject({state:"unknown",apply_attempts:1,receipt:null});
+    expect((await repository.renewalRecoveryPending(tenant,x.expired)).some(j=>j.jobId===x.jobId)).toBe(false);
+    await expect(repository.claimProof(x.worker,productId,x.d.id,x.expired,x.jobId)).rejects.toThrow("lifecycle_recovery_denied");
+    expect(await outbox(x.commandId)).toMatchObject({state:"unknown",apply_attempts:1,receipt:null});
+  });
+  it("C06 renewal recovery shares one bounded budget across failed preflight and financial readback",async()=>{
+    const x=await renewalRecoveryFixture();
+    await repository.blockBeforeDelivery(context,productId,x.commandId,"fresh_settlement_required");
+    let current=x.expired;
+    await pool.query("UPDATE fmcc_billing_provider_payment SET status='refunded' WHERE tenant_id=$1 AND invoice_id=$2",[tenant,x.f.invoiceId]);
+    await expect(repository.claimProof(x.worker,productId,x.d.id,current,x.jobId)).rejects.toThrow("renewal_predecessor_review_required");
+    await repository.recordRecoveryFailure(x.worker,productId,x.jobId,current,"renewal_predecessor_review_required");
+    await repository.recordRecoveryFailure(x.worker,productId,x.jobId,current,"renewal_predecessor_review_required");
+    expect((await repository.renewalRecoveryPending(tenant,current)).some(j=>j.jobId===x.jobId)).toBe(false);
+    await pool.query("UPDATE fmcc_billing_provider_payment SET status='received' WHERE tenant_id=$1 AND invoice_id=$2",[tenant,x.f.invoiceId]);
+    current=new Date(current.getTime()+900000);
+    for(let n=1;n<12;n++){
+      expect((await repository.renewalRecoveryPending(tenant,current)).some(j=>j.jobId===x.jobId)).toBe(true);
+      const claim=await repository.claimProof(x.worker,productId,x.d.id,current,x.jobId);
+      expect(await repository.completeProof(x.worker,claim,"needs_attention",current)).toMatchObject({commandId:null,state:"needs_attention"});
+      await repository.recordRecoveryFailure(x.worker,productId,x.jobId,current,"financial_evidence_pending");
+      await expect(repository.claimProof(x.worker,productId,x.d.id,current,x.jobId)).rejects.toThrow("lifecycle_recovery_denied");
+      current=new Date(current.getTime()+900000);
+    }
+    expect((await repository.renewalRecoveryPending(tenant,current)).some(j=>j.jobId===x.jobId)).toBe(false);
+    await expect(repository.claimProof(x.worker,productId,x.d.id,current,x.jobId)).rejects.toThrow("lifecycle_recovery_denied");
+    const view=await repository.inspect(context,productId);
+    expect(view.jobs.items).toEqual(expect.arrayContaining([expect.objectContaining({id:x.jobId,renewal_recovery_attempts:12,recovery_completed:false})]));
+    expect(await outbox(x.commandId)).toMatchObject({state:"blocked",attempts:0,receipt:null});
+  });
   it("C06 canonical renewal preparation issues exactly one local invoice on the existing subscription", async () => {
     const f=await fixture(), first=await queued(f);
     await service().dispatch(context,proof,productId,first.commandId);
