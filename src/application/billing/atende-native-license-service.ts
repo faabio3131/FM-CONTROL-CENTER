@@ -7,6 +7,7 @@ import type { AtendeLicenseTransportPort } from "@/infrastructure/integration/at
 import type { PostgresAtendeLicenseRepository } from "@/infrastructure/billing/postgres-atende-license-repository";
 import type { AtendePaymentReadbackPort } from "@/domain/billing/atende-payment-readback";
 import { parseAtendeSuspendPolicy, parseAtendeSuspendDue, parseAtendeSuspension, parseAtendeRetireSuspension } from "@/domain/billing/atende-native-suspension";
+import { parseAtendeMigration,parseAtendeMigrationPolicy } from "@/domain/billing/atende-native-migration";
 import { parseAtendeCancellation, parseAtendeCancellationPolicy } from "@/domain/billing/atende-native-lifecycle";
 import { COMMAND_LICENSE_TRANSITION_SCHEMA, type CommandLicenseKind } from "@/domain/integration/atendevendeia-license-contract";
 
@@ -28,6 +29,16 @@ export class AtendeNativeLicenseService {
         cancellationEnabled: this.env.FMCC_ATENDEVENDEIA_CANCELLATION_ENABLED === "true",
         suspensionEnabled: this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED === "true",
         maxApplyAttempts: ATENDE_LICENSE_MAX_APPLY_ATTEMPTS, maxReceiptAttempts: ATENDE_LICENSE_MAX_RECEIPT_ATTEMPTS } };
+  }
+  async publishMigrationPolicy(context:TenantContext,proof:StepUpProof,productId:string,input:unknown){
+    this.authority(context,productId,proof);
+    if(this.env.FMCC_ATENDEVENDEIA_MIGRATION_ENABLED!=="true")deny("migration_disabled",503);
+    return this.repository.publishMigrationPolicy(context,productId,parseAtendeMigrationPolicy(input));
+  }
+  async prepareMigration(context:TenantContext,proof:StepUpProof,productId:string,input:unknown){
+    this.authority(context,productId,proof);
+    if(this.env.FMCC_ATENDEVENDEIA_MIGRATION_ENABLED!=="true")deny("migration_disabled",503);
+    return this.repository.prepareMigration(context,productId,parseAtendeMigration(input),this.clock());
   }
   async publishMapping(context: TenantContext, proof: StepUpProof, productId: string, input: unknown) {
     this.authority(context, productId, proof);

@@ -81,7 +81,7 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
   });
   afterAll(async () => {
     try {
-      for (const table of ["fmcc_audit_event", "fmcc_atende_native_license_outbox", "fmcc_atende_native_license_decision", "fmcc_atende_native_lifecycle_policy", "fmcc_atende_native_suspend_policy", "fmcc_atende_native_suspend_due", "fmcc_atende_native_license_binding", "fmcc_atende_native_license_mapping",
+      for (const table of ["fmcc_audit_event", "fmcc_atende_native_license_outbox", "fmcc_atende_native_license_decision", "fmcc_atende_native_lifecycle_policy", "fmcc_atende_native_suspend_policy", "fmcc_atende_native_suspend_due", "fmcc_atende_native_migration_policy", "fmcc_atende_native_license_binding", "fmcc_atende_native_license_mapping",
         "fmcc_billing_audit_event", "fmcc_billing_command_request", "fmcc_billing_provider_payment", "fmcc_billing_invoice", "fmcc_billing_subscription", "fmcc_billing_customer_binding",
         "fmcc_billing_customer", "fmcc_billing_product_plan", "fmcc_billing_product_route", "fmcc_billing_gateway_account", "fmcc_source_definition", "fmcc_product_definition"])
         await pool.query(`DELETE FROM ${table} WHERE tenant_id IN ($1,$2)`, [tenant, foreignTenant]);
@@ -98,6 +98,33 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
     await expect(service().prepare(context, proof, foreignProduct, terms(f))).rejects.toThrow();
     await expect(service().prepare(context, proof, productId, { ...terms(f), sourceId: randomUUID() })).rejects.toThrow();
     expect((await pool.query("SELECT count(*)::int n FROM fmcc_atende_native_license_outbox WHERE invoice_id=$1", [f.invoiceId])).rows[0].n).toBe(0);
+  });
+  it("C06 freezes one next-cycle target offer and creates one pending invoice without mutating the current subscription",async()=>{
+    const f=await fixture(),initial=await queued(f);await service().dispatch(context,proof,productId,initial.commandId);
+    const b=(await pool.query("SELECT id,last_revision FROM fmcc_atende_native_license_binding WHERE tenant_id=$1 AND subscription_id=$2",[tenant,f.subscriptionId])).rows[0];
+    await pool.query("INSERT INTO fmcc_billing_product_plan(tenant_id,product_id,plan_code,name,interval,amount_minor,currency,status) VALUES($1,$2,'PREMIUM_MIGRATION','Premium migration','monthly',29990,'BRL','active')",[tenant,productId]);
+    const target=await service().publishMapping(context,proof,productId,{planCode:"PREMIUM_MIGRATION",localPlanCode:"PREMIUM",sourceRef:"offer:migration"});
+    const svc=new AtendeNativeLicenseService(repository,paid,delivering,()=>now,{...env,FMCC_ATENDEVENDEIA_MIGRATION_ENABLED:"true"});
+    const policy={licenseId:b.id,policyId:"migration_next_cycle",expectedVersion:0,enabled:true,targetMappingId:target.id,approvalReference:"approval:policy"};
+    const input={operationId:randomUUID(),licenseId:b.id,expectedRevision:1,targetMappingId:target.id,periodEnd:"2027-02-01T00:00:00.000Z",
+      policyId:policy.policyId,policyVersion:1,approvalReference:"approval:migrate",consentReference:"consent:customer"};
+    await expect(service().publishMigrationPolicy(context,proof,productId,policy)).rejects.toThrow("migration_disabled");
+    await expect(svc.prepareMigration(context,proof,productId,input)).rejects.toThrow("migration_policy_denied");
+    const first=await svc.publishMigrationPolicy(context,proof,productId,policy);
+    expect(await svc.publishMigrationPolicy(context,proof,productId,policy)).toEqual(first);
+    await expect(svc.publishMigrationPolicy(context,proof,productId,{...policy,targetMappingId:randomUUID()})).rejects.toThrow("mapping_missing");
+    const [a,replay]=await Promise.all([svc.prepareMigration(context,proof,productId,input),svc.prepareMigration(context,proof,productId,input)]);
+    expect(replay).toEqual(a);expect(a.terms).toMatchObject({periodStart:"2027-01-01T00:00:00.000Z",periodEnd:input.periodEnd,amountMinor:29990});
+    const invoice=(await pool.query("SELECT * FROM fmcc_billing_invoice WHERE tenant_id=$1 AND id=$2",[tenant,a.invoiceId])).rows[0];
+    expect(invoice).toMatchObject({status:"pending",subscription_id:f.subscriptionId,amount_minor:"29990"});
+    expect((await pool.query("SELECT plan_code FROM fmcc_billing_subscription WHERE id=$1",[f.subscriptionId])).rows[0].plan_code).toBe("PRO_R1");
+    expect((await pool.query("SELECT mapping_id,last_revision FROM fmcc_atende_native_license_binding WHERE id=$1",[b.id])).rows[0]).toEqual({mapping_id:mappingId,last_revision:1});
+    expect((await pool.query("SELECT count(*)::int n FROM fmcc_billing_provider_payment WHERE invoice_id=$1",[a.invoiceId])).rows[0].n).toBe(0);
+    expect((await pool.query("SELECT count(*)::int n FROM fmcc_atende_native_license_outbox WHERE invoice_id=$1",[a.invoiceId])).rows[0].n).toBe(0);
+    await expect(svc.prepareMigration(context,proof,productId,{...input,operationId:randomUUID()})).rejects.toThrow("prior_command_unresolved");
+    await expect(svc.prepareMigration(context,proof,productId,{...input,periodEnd:"2027-03-01T00:00:00.000Z"})).rejects.toThrow("operation_conflict");
+    await expect(pool.query("UPDATE fmcc_atende_native_migration_policy SET enabled=false WHERE tenant_id=$1 AND license_id=$2",[tenant,b.id])).rejects.toThrow("immutable");
+    await expect(svc.verifyAndQueue(context,proof,productId,a.decisionId)).rejects.toThrow("financial_proof_not_applicable");
   });
   it("stores explicit approved periods and has idempotent preparation without accepting client outcomes", async () => {
     const f = await fixture(), input = terms(f), svc = service();

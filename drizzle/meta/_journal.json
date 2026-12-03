@@ -239,6 +239,13 @@
       "when": 1796221254984,
       "tag": "0033_atende_native_suspend_fence",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796221254985,
+      "tag": "0034_atende_native_migration_intent",
+      "breakpoints": true
     }
   ]
 }

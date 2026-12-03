@@ -55,7 +55,7 @@ export const atendeNativeLicenseDecisions = pgTable("fmcc_atende_native_license_
   uniqueIndex("fmcc_atende_native_decision_command_uq").on(t.tenantId, t.commandId),
   foreignKey({ name: "fmcc_atende_native_decision_license_fk", columns: [t.tenantId, t.productId, t.licenseId], foreignColumns: [atendeNativeLicenseBindings.tenantId, atendeNativeLicenseBindings.productId, atendeNativeLicenseBindings.id] }),
   foreignKey({ name: "fmcc_atende_native_decision_invoice_fk", columns: [t.tenantId, t.invoiceId], foreignColumns: [billingInvoices.tenantId, billingInvoices.id] }),
-  check("fmcc_atende_native_decision_kind_ck", sql`(${t.operationKind} in ('GRANT','SUSPEND') AND ${t.invoiceId} IS NOT NULL) OR (${t.operationKind}='CANCEL' AND ${t.invoiceId} IS NULL)`),
+  check("fmcc_atende_native_decision_kind_ck", sql`(${t.operationKind} in ('GRANT','SUSPEND','MIGRATE_PLAN') AND ${t.invoiceId} IS NOT NULL) OR (${t.operationKind}='CANCEL' AND ${t.invoiceId} IS NULL)`),
   check("fmcc_atende_native_decision_retired_ck",sql`${t.proofState}<>'superseded' OR (${t.operationKind}='SUSPEND' AND ${t.proofClaim} IS NULL)`),
   check("fmcc_atende_native_decision_state_ck", sql`${t.proofState} in ('prepared','checking','verified','needs_attention','superseded')`),
 ]);
@@ -128,4 +128,25 @@ export const atendeNativeSuspendDue = pgTable("fmcc_atende_native_suspend_due", 
   foreignKey({name:"fmcc_atende_suspend_due_invoice_fk",columns:[t.tenantId,t.invoiceId],
     foreignColumns:[billingInvoices.tenantId,billingInvoices.id]}),
   check("fmcc_atende_suspend_due_version_ck",sql`${t.version} > 0`),
+]);
+
+/** Explicit per-license next-cycle approval. Target price/catalogue comes from
+ * the immutable native mapping, not from caller-supplied money. */
+export const atendeNativeMigrationPolicies=pgTable("fmcc_atende_native_migration_policy",{
+  id:uuid("id").defaultRandom().primaryKey(),tenantId:text("tenant_id").notNull(),productId:uuid("product_id").notNull(),
+  licenseId:uuid("license_id").notNull(),policyId:text("policy_id").notNull(),version:integer("version").notNull(),
+  enabled:boolean("enabled").notNull(),approvalReference:text("approval_reference").notNull(),actorId:text("actor_id").notNull(),
+  createdAt:timestamp("created_at",{withTimezone:true}).defaultNow().notNull(),
+  sourceMappingId:uuid("source_mapping_id").notNull(),targetMappingId:uuid("target_mapping_id").notNull(),
+  targetOfferSha256:text("target_offer_sha256").notNull(),
+},t=>[
+  uniqueIndex("fmcc_atende_migrate_policy_revision_uq").on(t.tenantId,t.productId,t.licenseId,t.version),
+  foreignKey({name:"fmcc_atende_migrate_policy_binding_fk",columns:[t.tenantId,t.productId,t.licenseId],
+    foreignColumns:[atendeNativeLicenseBindings.tenantId,atendeNativeLicenseBindings.productId,atendeNativeLicenseBindings.id]}),
+  foreignKey({name:"fmcc_atende_migrate_policy_source_fk",columns:[t.tenantId,t.productId,t.sourceMappingId],
+    foreignColumns:[atendeNativeLicenseMappings.tenantId,atendeNativeLicenseMappings.productId,atendeNativeLicenseMappings.id]}),
+  foreignKey({name:"fmcc_atende_migrate_policy_target_fk",columns:[t.tenantId,t.productId,t.targetMappingId],
+    foreignColumns:[atendeNativeLicenseMappings.tenantId,atendeNativeLicenseMappings.productId,atendeNativeLicenseMappings.id]}),
+  check("fmcc_atende_migrate_policy_version_ck",sql`${t.version}>0`),
+  check("fmcc_atende_migrate_policy_target_ck",sql`${t.sourceMappingId}<>${t.targetMappingId} AND ${t.targetOfferSha256} ~ '^[a-f0-9]{64}$'`),
 ]);
