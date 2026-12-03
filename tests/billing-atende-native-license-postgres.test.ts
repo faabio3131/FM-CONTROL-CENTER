@@ -87,6 +87,35 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
         await pool.query(`DELETE FROM ${table} WHERE tenant_id IN ($1,$2)`, [tenant, foreignTenant]);
     } finally { delete process.env.FM_COMMAND_PLATFORM_ORGANIZATION_ID; await pool.end(); }
   });
+  it("C06 scheduler persists exact intent, isolates claims and admits verified refund through worker",async()=>{
+    const f=await fixture();await pool.query("UPDATE fmcc_billing_invoice SET period_end='2027-01-01T00:00:00Z' WHERE id=$1",[f.invoiceId]);
+    const initial=await queued(f);await service().dispatch(context,proof,productId,initial.commandId);
+    const b=(await pool.query("SELECT id FROM fmcc_atende_native_license_binding WHERE tenant_id=$1 AND subscription_id=$2",[tenant,f.subscriptionId])).rows[0];
+    let current=new Date(now),reads=0;
+    const svc=new AtendeNativeLicenseService(repository,{read:async()=>{reads++;return "reversed_verified";}},
+      {exchange:async(_kind,_source,body,check)=>{await check();const answer=result(body);if(answer.receipt)answer.receipt.applied_at=current.toISOString();await check(true);return answer;}},()=>current,
+      {...env,FMCC_ATENDEVENDEIA_RESTORATION_ENABLED:"true",FMCC_ATENDEVENDEIA_LIFECYCLE_JOBS_ENABLED:"true"});
+    const auth=()=>({userId:context.userId,verifiedAt:current});
+    const policy=await svc.publishRestorationPolicy(context,auth(),productId,{action:"REFUND_REVOKE",licenseId:b.id,policyId:"refund_schedule",expectedVersion:0,enabled:true,approvalReference:"approval:policy"});
+    const input={operationId:randomUUID(),licenseId:b.id,runAt:new Date(now.getTime()+60000).toISOString(),expiresAt:new Date(now.getTime()+86400000).toISOString(),approvalReference:"approval:schedule",
+      operation:{kind:"RESTORATION",input:{action:"REFUND_REVOKE",operationId:randomUUID(),licenseId:b.id,invoiceId:f.invoiceId,expectedRevision:1,policyId:policy.policy_id,policyVersion:policy.version,approvalReference:"approval:refund",consentReference:null}}};
+    await expect(svc.scheduleLifecycleJob(context,auth(),productId,input)).resolves.toEqual({jobId:input.operationId,state:"pending"});
+    await expect(svc.scheduleLifecycleJob(context,auth(),productId,input)).resolves.toEqual({jobId:input.operationId,state:"pending"});
+    await expect(svc.scheduleLifecycleJob(context,auth(),productId,{...input,operationId:randomUUID()})).rejects.toThrow("lifecycle_job_conflict");
+    expect(await repository.claimLifecycleJob({...context,tenantId:foreignTenant},current)).toBeNull();
+    expect(await repository.claimLifecycleJob(context,current)).toBeNull();
+    current=new Date(input.runAt);
+    const claims=await Promise.all([repository.claimLifecycleJob(context,current),repository.claimLifecycleJob(context,current)]);
+    const claim=claims.find(x=>x!==null);expect(claims.filter(Boolean)).toHaveLength(1);expect(claim?.id).toBe(input.operationId);
+    await expect(svc.cancelLifecycleJob(context,auth(),productId,{jobId:input.operationId,approvalReference:"approval:cancel"})).rejects.toThrow("lifecycle_job_cancel_denied");
+    current=new Date(current.getTime()+61000);
+    await pool.query("UPDATE fmcc_billing_invoice SET status='refunded' WHERE id=$1",[f.invoiceId]);
+    await pool.query("UPDATE fmcc_billing_provider_payment SET status='refunded' WHERE invoice_id=$1",[f.invoiceId]);
+    const run=await svc.runWorker();expect(run.jobs).toEqual([expect.objectContaining({jobId:input.operationId,state:"admitted",commandId:expect.any(String)})]);
+    expect(reads).toBe(1);expect((await pool.query("SELECT lifecycle_status,last_revision FROM fmcc_atende_native_license_binding WHERE id=$1",[b.id])).rows[0]).toEqual({lifecycle_status:"CANCELLED",last_revision:2});
+    await svc.runWorker();expect(reads).toBe(1);
+    expect((await svc.inspect(context,productId)).jobs.items).toEqual(expect.arrayContaining([expect.objectContaining({id:input.operationId,state:"admitted",attempts:2})]));
+  });
   it("enforces tenant, FM actor and immutable commercial offer before native preparation", async () => {
     await expect(service().inspect(context, foreignProduct)).rejects.toThrow();
     await expect(service().publishMapping({ ...context, role: "viewer" }, proof, productId, { planCode: "PRO_R1", localPlanCode: "PRO", sourceRef: "offer:approved-1" })).rejects.toThrow();

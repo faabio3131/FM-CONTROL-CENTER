@@ -4,7 +4,7 @@ import type { TenantContext } from "@/domain/security/tenant-context";
 import { AtendeLicenseDenied, deny, nativeUuid, parseAtendeMapping, parseAtendePrepare, requireAtendeLicenseAuthority } from "@/domain/billing/atende-native-license";
 import { ATENDE_LICENSE_MAX_APPLY_ATTEMPTS, ATENDE_LICENSE_MAX_RECEIPT_ATTEMPTS } from "@/domain/billing/atende-native-license";
 import type { AtendeLicenseTransportPort } from "@/infrastructure/integration/atendevendeia-license-transport";
-import type { PostgresAtendeLicenseRepository } from "@/infrastructure/billing/postgres-atende-license-repository";
+import type { PostgresAtendeLicenseRepository, LifecycleJobRow } from "@/infrastructure/billing/postgres-atende-license-repository";
 import type { AtendePaymentReadbackPort } from "@/domain/billing/atende-payment-readback";
 import { parseAtendeSuspendPolicy, parseAtendeSuspendDue, parseAtendeSuspension, parseAtendeRetireSuspension } from "@/domain/billing/atende-native-suspension";
 import { parseAtendeMigration,parseAtendeMigrationPolicy,parseAtendeMigrationRetire,parseAtendeMigrationReplace } from "@/domain/billing/atende-native-migration";
@@ -59,7 +59,7 @@ export class AtendeNativeLicenseService {
     this.authority(context,productId,proof);nativeUuid(decisionId);
     return this.verifyMigrationApproved(context,productId,decisionId,async()=>this.authority(context,productId,proof));
   }
-  private async verifyMigrationApproved(context:TenantContext,productId:string,decisionId:string,authority:()=>Promise<void>){
+  private async verifyMigrationApproved(context:TenantContext,productId:string,decisionId:string,authority:()=>Promise<void>,job?:LifecycleJobRow){
     await authority();
     if(this.env.FMCC_ATENDEVENDEIA_MIGRATION_ENABLED!=="true")deny("migration_disabled",503);
     if(this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED!=="true")deny("payment_readback_disabled",503);
@@ -74,7 +74,7 @@ export class AtendeNativeLicenseService {
     catch{outcome="needs_attention";}finally{if(timer)clearTimeout(timer);}
     try{await authority();}catch{outcome="needs_attention";}
     if(this.env.FMCC_ATENDEVENDEIA_MIGRATION_ENABLED!=="true"||this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED!=="true")outcome="needs_attention";
-    return this.repository.completeMigration(context,claim,outcome,this.clock());
+    return this.repository.completeMigration(context,claim,outcome,this.clock(),job);
   }
   /** Explicit FM authority; no refund issuance or new invoice. */
   async publishRestorationPolicy(context:TenantContext,proof:StepUpProof,productId:string,value:unknown){
@@ -91,7 +91,7 @@ export class AtendeNativeLicenseService {
     this.authority(context,productId,proof);
     return this.requestRestorationApproved(context,productId,value,async()=>this.authority(context,productId,proof));
   }
-  private async requestRestorationApproved(context:TenantContext,productId:string,value:unknown,authority:()=>Promise<void>){
+  private async requestRestorationApproved(context:TenantContext,productId:string,value:unknown,authority:()=>Promise<void>,job?:LifecycleJobRow){
     await authority();const input=parseRestoration(value);
     if(this.env.FMCC_ATENDEVENDEIA_RESTORATION_ENABLED!=="true")deny("restoration_disabled",503);
     if(this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED!=="true")deny("payment_readback_disabled",503);
@@ -106,7 +106,7 @@ export class AtendeNativeLicenseService {
     catch{outcome="needs_attention";}finally{if(timer)clearTimeout(timer);}
     try{await authority();}catch{outcome="needs_attention";}
     if(this.env.FMCC_ATENDEVENDEIA_RESTORATION_ENABLED!=="true"||this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED!=="true")outcome="needs_attention";
-    return this.repository.completeRestoration(context,claim,outcome,this.clock());
+    return this.repository.completeRestoration(context,claim,outcome,this.clock(),job);
   }
   async scheduleLifecycleJob(context:TenantContext,proof:StepUpProof,productId:string,value:unknown){
     this.authority(context,productId,proof);
@@ -144,7 +144,7 @@ export class AtendeNativeLicenseService {
     this.authority(context,productId,proof);
     return this.requestSuspensionApproved(context,productId,input,async()=>this.authority(context,productId,proof));
   }
-  private async requestSuspensionApproved(context:TenantContext,productId:string,input:unknown,authority:()=>Promise<void>){
+  private async requestSuspensionApproved(context:TenantContext,productId:string,input:unknown,authority:()=>Promise<void>,job?:LifecycleJobRow){
     await authority();
     if(this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED!=="true")deny("suspension_disabled",503);
     if(this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED!=="true")deny("payment_readback_disabled",503);
@@ -160,7 +160,7 @@ export class AtendeNativeLicenseService {
     }catch{outcome="needs_attention";}finally{if(timer)clearTimeout(timer);}
     try{await authority();}catch{outcome="needs_attention";}
     if(this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED!=="true"||this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED!=="true")outcome="needs_attention";
-    return this.repository.completeSuspension(context,claim,outcome,this.clock());
+    return this.repository.completeSuspension(context,claim,outcome,this.clock(),job);
   }
   async publishCancellationPolicy(context: TenantContext, proof: StepUpProof, productId: string, input: unknown) {
     this.authority(context,productId,proof);
@@ -176,7 +176,7 @@ export class AtendeNativeLicenseService {
     this.authority(context, productId, proof); nativeUuid(decisionId);
     return this.verifyGrantApproved(context,productId,decisionId,async()=>this.authority(context,productId,proof));
   }
-  private async verifyGrantApproved(context:TenantContext,productId:string,decisionId:string,authority:()=>Promise<void>){
+  private async verifyGrantApproved(context:TenantContext,productId:string,decisionId:string,authority:()=>Promise<void>,job?:LifecycleJobRow){
     await authority();
     if (this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED !== "true") deny("payment_readback_disabled", 503);
     const claim = await this.repository.claimProof(context, productId, decisionId, this.clock());
@@ -191,7 +191,7 @@ export class AtendeNativeLicenseService {
     } catch { outcome = "needs_attention"; } finally { if (timer) clearTimeout(timer); }
     try{await authority();}catch{outcome="needs_attention";}
     if (this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED !== "true") outcome = "needs_attention";
-    return this.repository.completeProof(context, claim, outcome, this.clock());
+    return this.repository.completeProof(context, claim, outcome, this.clock(),job);
   }
   async dispatch(context: TenantContext, proof: StepUpProof, productId: string, commandId: string) {
     this.authority(context, productId, proof); nativeUuid(commandId);
@@ -276,10 +276,10 @@ export class AtendeNativeLicenseService {
           const existing=await this.repository.revalidateLifecycleJob(context,job,this.clock());
           if(!existing){
             const op=job.input.operation;
-            const result=op.kind==="RENEW_PROOF"?await this.verifyGrantApproved(context,job.product_id,op.decisionId,authority):
-              op.kind==="MIGRATION_PROOF"?await this.verifyMigrationApproved(context,job.product_id,op.decisionId,authority):
-              op.kind==="SUSPEND"?await this.requestSuspensionApproved(context,job.product_id,op.input,authority):
-              op.kind==="RESTORATION"?await this.requestRestorationApproved(context,job.product_id,op.input,authority):deny("lifecycle_job_invalid");
+            const result=op.kind==="RENEW_PROOF"?await this.verifyGrantApproved(context,job.product_id,op.decisionId,authority,job):
+              op.kind==="MIGRATION_PROOF"?await this.verifyMigrationApproved(context,job.product_id,op.decisionId,authority,job):
+              op.kind==="SUSPEND"?await this.requestSuspensionApproved(context,job.product_id,op.input,authority,job):
+              op.kind==="RESTORATION"?await this.requestRestorationApproved(context,job.product_id,op.input,authority,job):deny("lifecycle_job_invalid");
             if(!result.commandId)error="financial_evidence_pending";
           }
         }catch(e){error=e instanceof AtendeLicenseDenied?e.code:"lifecycle_job_unavailable";}

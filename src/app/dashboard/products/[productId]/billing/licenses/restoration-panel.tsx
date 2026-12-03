@@ -33,7 +33,7 @@ export function RestorationPanel({productId,view,canWrite,locked,onRefresh}:{pro
   if(!canRequest||!b||!approval.trim()||(action==="REACTIVATE"&&!consent.trim()))return;
   const input:RestorationInput=latest?latest.input:{action,operationId:crypto.randomUUID(),licenseId:b.id,invoiceId:b.invoice_id!,expectedRevision:b.last_revision,
    policyId:b.policy_id!,policyVersion:b.version!,approvalReference:approval,consentReference:action==="REACTIVATE"?consent:null};
-  open({action:"request_restoration",input},[...details(),{label:"Aprovação da decisão",value:input.approvalReference},
+  open({action:"request_restoration",input},[...details().filter(d=>d.label!=="Aprovação FM"),{label:"Aprovação da decisão",value:input.approvalReference},
    {label:"Consentimento",value:input.consentReference??"Revisão de estorno"}]);
  }
  async function confirm(e:FormEvent<HTMLFormElement>){

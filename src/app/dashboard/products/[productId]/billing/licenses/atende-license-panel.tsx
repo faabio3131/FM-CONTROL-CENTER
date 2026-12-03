@@ -13,6 +13,7 @@ import { CancellationPanel } from "./cancellation-panel";
 import { SuspensionPanel } from "./suspension-panel";
 import { MigrationPanel } from "./migration-panel";
 import { RestorationPanel } from "./restoration-panel";
+import { LifecycleJobsPanel } from "./lifecycle-jobs-panel";
 
 type SourceAction = { action: "register_source"; name: string; origin: string };
 type Review = { request: LicenseAction | SourceAction; title: string; details: { label: string; value: string }[]; attempted: boolean };
@@ -228,6 +229,7 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
      {view ? <SuspensionPanel productId={productId} view={view} canWrite={canWrite} locked={locked} onRefresh={refresh} /> : null}
      {view ? <MigrationPanel productId={productId} view={view} canWrite={canWrite} locked={locked} onRefresh={refresh} /> : null}
      {view ? <RestorationPanel productId={productId} view={view} canWrite={canWrite} locked={locked} onRefresh={refresh} /> : null}
+     {view ? <LifecycleJobsPanel productId={productId} view={view} canWrite={canWrite} locked={locked} onRefresh={refresh} /> : null}
     {review ? <section className="panel" aria-labelledby="license-review-title">
       <h2 id="license-review-title" tabIndex={-1} ref={reviewHeading}>{review.title}</h2>
       <dl className={styles.details}>{review.details.map(detail => <div key={detail.label}><dt>{detail.label}</dt><dd>{detail.value}</dd></div>)}</dl>

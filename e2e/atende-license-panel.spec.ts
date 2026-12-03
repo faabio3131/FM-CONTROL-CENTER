@@ -440,3 +440,28 @@ test("C06 MIGRATE_PLAN protege aprovação, operação idempotente, liquidação
   expect(await page.evaluate(()=>({local:localStorage.length,session:sessionStorage.length}))).toEqual({local:0,session:0});
   expect(errors.filter(e=>!e.includes("503"))).toEqual([]);
 });
+
+
+test("C06 agendamento de revogação exige autorização e mantém a mesma operação após resposta incerta",async({page})=>{
+ const view=licenseUiFixture(),writes:Record<string,unknown>[]=[];
+ view.capabilities.jobsEnabled=true;view.capabilities.restorationEnabled=true;view.jobs={items:[],truncated:false};
+ view.restoration={bindings:[{id:uiId(11),local_tenant_id:"tenant-ui",last_revision:1,lifecycle_status:"ACTIVE",period_end:"2027-01-01T12:00:00.000Z",review_required:null,action:"REFUND_REVOKE",policy_id:"refund_native",version:1,enabled:true,invoice_id:uiId(6),invoice_status:"paid",payment_status:"received",invoice_period_end:"2027-01-01T12:00:00.000Z",amount_minor:"14990"}],decisions:[],truncated:false};
+ const errors=await mount(page,view,{post:async(route,body)=>{writes.push(body);expect(body.action).toBe("schedule_lifecycle_job");if(writes.length===1)return route.fulfill({status:503,json:{error:"uncertain"}});const i=body.input as {operationId:string};return route.fulfill({status:200,json:{result:{jobId:i.operationId,state:"pending"}}});}});
+ const section=page.getByRole("region",{name:"Agendamentos comerciais"});
+ await section.getByLabel("Operação comercial agendada",{exact:true}).selectOption("REFUND_REVOKE:"+uiId(11));
+ await section.getByLabel("Início do agendamento (UTC)").fill("2026-12-02T12:00");
+ await section.getByLabel("Fim do agendamento (UTC)").fill("2026-12-03T12:00");
+ await section.getByLabel("Referência de aprovação do agendamento").fill("approval:schedule");
+ await section.getByRole("button",{name:"Revisar agendamento comercial",exact:true}).click();
+ await expect(section.getByRole("button",{name:"Confirmar agendamento",exact:true})).toBeDisabled();
+ await section.getByLabel("Senha FM para agendamento").fill("test-only-password");
+ await section.getByRole("button",{name:"Confirmar agendamento",exact:true}).click();
+ await expect(section.getByRole("alert")).toContainText("Resultado não confirmado");
+ await expect(section.getByLabel("Senha FM para agendamento")).toHaveValue("");
+ await section.getByLabel("Senha FM para agendamento").fill("test-only-password");
+ await section.getByRole("button",{name:"Repetir mesmo agendamento",exact:true}).click();
+ await expect(section.getByText("Agendamento registrado: Agendado.",{exact:true})).toBeVisible();
+ expect(writes[1].input).toEqual(writes[0].input);expect(writes[0].input).toMatchObject({licenseId:uiId(11),operation:{kind:"RESTORATION",input:{action:"REFUND_REVOKE",invoiceId:uiId(6),expectedRevision:1,consentReference:null}}});
+ expect(await page.evaluate(()=>({local:localStorage.length,session:sessionStorage.length}))).toEqual({local:0,session:0});
+ expect(errors.filter(e=>!e.includes("503"))).toEqual([]);
+});

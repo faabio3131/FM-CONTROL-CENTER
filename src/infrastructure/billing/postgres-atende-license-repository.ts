@@ -497,9 +497,10 @@ export class PostgresAtendeLicenseRepository {
       providerCustomerRef:invoice.providerCustomerRef,amountMinor:invoice.amountMinor,currency:invoice.currency,dueDate:invoice.dueDate,
       observationId:id,observedAt:at,outcome:"unpaid_verified"};
   }
-  async completeSuspension(context:TenantContext,claim:AtendeSuspendClaim,outcome:string,now:Date):Promise<AtendeSuspendAdmission> {
+  async completeSuspension(context:TenantContext,claim:AtendeSuspendClaim,outcome:string,now:Date,job?:LifecycleJobRow):Promise<AtendeSuspendAdmission> {
     return this.tx(async tx=>{
       await this.lock(tx,context.tenantId,claim.decision.product_id);
+      if(job)await this.assertJobCompletion(tx,context,job,claim.decision.id,claim.decision.operation_id,claim.decision.license_id,claim.decision.product_id,now);
       const d=await this.decision(tx,context.tenantId,claim.decision.product_id,claim.decision.id);
       if(d.operation_kind!=="SUSPEND"||d.proof_claim!==claim.claim||d.canonical_snapshot_hash!==claim.snapshotHash||d.proof_state!=="checking"||!d.proof_claimed_at||
         now<d.proof_claimed_at||now.getTime()-d.proof_claimed_at.getTime()>=ATENDE_LICENSE_LEASE_MS)deny("proof_claim_lost");
@@ -738,9 +739,10 @@ export class PostgresAtendeLicenseRepository {
     return {scope:i.scope,invoiceId:i.invoiceId,gatewayAccountId:i.gatewayAccountId,paymentId:i.paymentId,providerCustomerRef:i.providerCustomerRef,
       amountMinor:i.amountMinor,currency:i.currency,observationId:id,observedAt:at,outcome:"settled_verified"};
   }
-  async completeMigration(context:TenantContext,claim:AtendeMigrationClaim,outcome:string,now:Date):Promise<AtendeMigrationResult>{
+  async completeMigration(context:TenantContext,claim:AtendeMigrationClaim,outcome:string,now:Date,job?:LifecycleJobRow):Promise<AtendeMigrationResult>{
     return this.tx(async tx=>{
       await this.lock(tx,context.tenantId,claim.decision.product_id);
+      if(job)await this.assertJobCompletion(tx,context,job,claim.decision.id,claim.decision.operation_id,claim.decision.license_id,claim.decision.product_id,now);
       const d=await this.decision(tx,context.tenantId,claim.decision.product_id,claim.decision.id);
       if(d.operation_kind!=="MIGRATE_PLAN"||d.proof_claim!==claim.claim||d.canonical_snapshot_hash!==claim.snapshotHash||d.proof_state!=="checking"||
         !d.proof_claimed_at||now<d.proof_claimed_at||now.getTime()-d.proof_claimed_at.getTime()>=ATENDE_LICENSE_LEASE_MS)deny("proof_claim_lost");
@@ -909,9 +911,10 @@ export class PostgresAtendeLicenseRepository {
     return {scope:i.scope,invoiceId:i.invoiceId,gatewayAccountId:i.gatewayAccountId,paymentId:i.paymentId,providerCustomerRef:i.providerCustomerRef,
       amountMinor:i.amountMinor,currency:i.currency,observationId:id,observedAt:at,outcome:terms.input.action==="REACTIVATE"?"settled_verified":"reversed_verified"};
   }
-  async completeRestoration(context:TenantContext,claim:RestorationClaim,outcome:string,now:Date):Promise<RestorationResult>{
+  async completeRestoration(context:TenantContext,claim:RestorationClaim,outcome:string,now:Date,job?:LifecycleJobRow):Promise<RestorationResult>{
     return this.tx(async tx=>{
       const product=claim.decision.product_id;await this.lock(tx,context.tenantId,product);
+      if(job)await this.assertJobCompletion(tx,context,job,claim.decision.id,claim.decision.operation_id,claim.decision.license_id,claim.decision.product_id,now);
       const d=await this.decision(tx,context.tenantId,product,claim.decision.id);
       if((d.operation_kind!=="REACTIVATE"&&d.operation_kind!=="REFUND_REVOKE")||d.proof_claim!==claim.claim||d.canonical_snapshot_hash!==claim.snapshotHash||
         d.proof_state!=="checking"||!d.proof_claimed_at||now<d.proof_claimed_at||now.getTime()-d.proof_claimed_at.getTime()>=ATENDE_LICENSE_LEASE_MS)deny("proof_claim_lost");
@@ -1053,9 +1056,10 @@ export class PostgresAtendeLicenseRepository {
       return { claim, decision: d, canonical: c, snapshotHash };
     });
   }
-  async completeProof(context: TenantContext, claim: AtendeProofClaim, outcome: string, now: Date): Promise<{ decisionId: string; commandId: string | null; state: string }> {
+  async completeProof(context: TenantContext, claim: AtendeProofClaim, outcome: string, now: Date,job?:LifecycleJobRow): Promise<{ decisionId: string; commandId: string | null; state: string }> {
     return this.tx(async tx => {
       const { decision } = claim; await this.lock(tx, context.tenantId, decision.product_id);
+      if(job)await this.assertJobCompletion(tx,context,job,claim.decision.id,claim.decision.operation_id,claim.decision.license_id,claim.decision.product_id,now);
       const d = await this.decision(tx, context.tenantId, decision.product_id, decision.id);
       if (d.operation_kind !== "GRANT") deny("financial_proof_not_applicable");
       if (d.proof_claim !== claim.claim || d.proof_state !== "checking" || !d.proof_claimed_at ||
@@ -1518,6 +1522,13 @@ export class PostgresAtendeLicenseRepository {
       if(b.review_required||b.lifecycle_status==="CANCELLED")deny("lifecycle_job_scope_denied");
       return null;
     });
+  }
+  private async assertJobCompletion(tx:PoolClient,context:TenantContext,job:LifecycleJobRow,decisionId:string,operationId:string,licenseId:string,productId:string,now:Date){
+    const j=(await tx.query<LifecycleJobRow>("SELECT * FROM fmcc_atende_native_lifecycle_job WHERE tenant_id=$1 AND product_id=$2 AND id=$3 FOR UPDATE",[context.tenantId,productId,job.id])).rows[0];
+    if(!j||j.state!=="processing"||!j.claim_token||j.claim_token!==job.claim_token||!j.lease_until||j.lease_until<=now||j.expires_at<=now||j.license_id!==licenseId||
+      j.input_sha256!==job.input_sha256||nativeFingerprint(parseLifecycleJob(j.input))!==j.input_sha256)deny("lifecycle_job_claim_lost");
+    const op=j.input.operation;
+    if("decisionId" in op?op.decisionId!==decisionId:op.input.operationId!==operationId)deny("lifecycle_job_scope_denied");
   }
   async finishLifecycleJob(context:TenantContext,job:LifecycleJobRow,now:Date,error:string|null){
     return this.tx(async tx=>{
