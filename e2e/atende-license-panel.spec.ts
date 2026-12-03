@@ -335,3 +335,29 @@ test("C06 SUSPEND registra política e vencimento, mantém operação idempotent
   expect(await page.evaluate(()=>({local:localStorage.length,session:sessionStorage.length}))).toEqual({local:0,session:0});
   expect(errors.filter(e=>!e.includes("503"))).toEqual([]);
 });
+
+test("C06 retirada remota definitiva exige revisão e step-up e nunca reenvia a suspensão",async({page})=>{
+  const view=licenseUiFixture(),writes:Record<string,unknown>[]=[];
+  view.capabilities.suspensionEnabled=true;
+  view.suspension={bindings:[],due:[],decisions:[],truncated:false};
+  const command={...uiCommand("unknown"),lifecycleAction:"SUSPEND" as const,effectiveAt:new Date(Date.parse(view.asOf)-300001).toISOString(),
+    apply_attempts:1,attempts:1,fence_attempts:0,next_fence_at:null,fence:null as {fenced_at:string;body_sha256:string}|null};
+  view.commands=[command];const errors=await mount(page,view,{post:async(route,body)=>{
+    writes.push(body);
+    expect(body).toEqual({action:"fence_suspension",commandId:command.id,password:"test-only-password"});
+    Object.assign(command,{state:"superseded",fence_attempts:1,attempts:2,fence:{fenced_at:view.asOf,body_sha256:command.body_sha256}});
+    return route.fulfill({status:200,json:{result:{commandId:command.id,state:"superseded",reviewRequired:null}}});
+  }});
+  await expect(page.getByRole("button",{name:"Revisar recuperação da mesma entrega",exact:true})).toHaveCount(0);
+  await page.getByRole("button",{name:"Revisar retirada remota definitiva",exact:true}).click();
+  await expect(page.getByText("O receptor registrará um bloqueio permanente",{exact:false})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Confirmar retirada remota definitiva",exact:true})).toBeDisabled();
+  await page.getByLabel("Senha da conta corporativa FM").fill("test-only-password");
+  await page.getByRole("button",{name:"Confirmar retirada remota definitiva",exact:true}).click();
+  await expect(page.getByText("Retirada remota confirmada. Uma nova suspensão exige nova decisão e nova prova financeira.",{exact:true})).toBeVisible();
+  await expect(page.getByText("Retirada remota confirmada em",{exact:false})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Revisar retirada remota definitiva",exact:true})).toHaveCount(0);
+  expect(writes).toHaveLength(1);
+  expect(await page.evaluate(()=>({local:localStorage.length,session:sessionStorage.length}))).toEqual({local:0,session:0});
+  expect(errors).toEqual([]);
+});

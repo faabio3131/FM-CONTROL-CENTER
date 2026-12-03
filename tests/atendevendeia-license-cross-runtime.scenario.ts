@@ -231,7 +231,7 @@ describe('C04 actual Command sender ↔ Atende HTTPS + PostgreSQL + Firestore',(
   expect((await snapshot(f)).subscription).toEqual(applied.subscription);
  });
 
- it('C06 native suspension sends signed HTTPS with real invoice evidence and recovers a late receipt without replay',async()=>{
+ it.each(['receipt','fence'] as const)('C06 native suspension preserves committed receipt via %s after lost ACK',async mode=>{
   const f=await fixture(false,1),initial=await queued(f);
   expect(await service().dispatch(context,proof(),productId,initial.commandId)).toMatchObject({state:'delivered',reviewRequired:null});
   const licenseId=initial.request.license_id,policyId='c06_native_suspend';
@@ -270,7 +270,8 @@ describe('C04 actual Command sender ↔ Atende HTTPS + PostgreSQL + Firestore',(
    expect(remote.state).toMatchObject({revision:2});expect(remote.receipts).toHaveLength(2);
    current=new Date(current.getTime()+10*60_000);
    await control('set_domain_clock',{now:current.getTime()});
-   expect(await svc.reconcile(context,auth(),productId,commandId)).toMatchObject({state:'delivered',reviewRequired:null});
+   expect(await (mode==='fence'?svc.fenceSuspension(context,auth(),productId,commandId):svc.reconcile(context,auth(),productId,commandId))).toMatchObject({state:'delivered',reviewRequired:null});
+   expect((await outbox(commandId)).fence).toBeNull();
    expect((await outbox(commandId)).receipt).toMatchObject({revision:2,projection_sha256:(remote.state as {projectionSha256:string}).projectionSha256});
    expect((await pool.query("SELECT status FROM fmcc_billing_subscription WHERE tenant_id=$1 AND id=$2",[tenant,f.subscriptionId])).rows[0].status).toBe('past_due');
    expect((await snapshot(f)).receipts).toHaveLength(2);expect(applyCalls).toBe(1);
