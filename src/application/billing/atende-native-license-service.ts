@@ -8,7 +8,7 @@ import type { PostgresAtendeLicenseRepository } from "@/infrastructure/billing/p
 import type { AtendePaymentReadbackPort } from "@/domain/billing/atende-payment-readback";
 import { parseAtendeSuspendPolicy, parseAtendeSuspendDue, parseAtendeSuspension, parseAtendeRetireSuspension } from "@/domain/billing/atende-native-suspension";
 import { parseAtendeCancellation, parseAtendeCancellationPolicy } from "@/domain/billing/atende-native-lifecycle";
-import { COMMAND_LICENSE_TRANSITION_SCHEMA } from "@/domain/integration/atendevendeia-license-contract";
+import { COMMAND_LICENSE_TRANSITION_SCHEMA, type CommandLicenseKind } from "@/domain/integration/atendevendeia-license-contract";
 
 /** Native identity and decisions live here. The scoped Asaas port only reads
  * canonical payment evidence; it never grants a license or mutates money. */
@@ -104,11 +104,16 @@ export class AtendeNativeLicenseService {
     this.authority(context, productId, proof); nativeUuid(commandId);
     return this.deliver(context, productId, commandId, "receipt");
   }
+  async fenceSuspension(context:TenantContext,proof:StepUpProof,productId:string,commandId:string) {
+    this.authority(context,productId,proof);nativeUuid(commandId);
+    if(this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED!=="true")deny("suspension_disabled",503);
+    return this.deliver(context,productId,commandId,"fence",false,()=>this.authority(context,productId,proof));
+  }
   async retryExact(context: TenantContext, proof: StepUpProof, productId: string, commandId: string) {
     this.authority(context, productId, proof); nativeUuid(commandId);
     return this.deliver(context, productId, commandId, "apply", true);
   }
-  private async deliver(context: TenantContext, productId: string, commandId: string, kind: "apply" | "receipt", retryExact = false) {
+  private async deliver(context: TenantContext, productId: string, commandId: string, kind: CommandLicenseKind, retryExact = false, verifyAuthority?:()=>void) {
     if (this.env.FMCC_ATENDEVENDEIA_LICENSE_ENABLED !== "true") deny("sender_disabled", 503);
     let claim;
     try { claim = await this.repository.claimDelivery(context, productId, commandId, kind, this.clock(), retryExact, this.env.FMCC_ATENDEVENDEIA_CANCELLATION_ENABLED==="true",this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED==="true"); }
@@ -120,6 +125,8 @@ export class AtendeNativeLicenseService {
     let result = null;
     try {
       result = await this.transport.exchange(kind, claim.source, claim.outbox.body, async (postIO = false) => {
+        verifyAuthority?.();
+        if(kind==="fence"&&this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED!=="true")deny("suspension_disabled",503);
         if (this.env.FMCC_ATENDEVENDEIA_LICENSE_ENABLED !== "true") deny("sender_disabled", 503);
         if(kind==="apply"&&!postIO&&claim.apply.schema_version===COMMAND_LICENSE_TRANSITION_SCHEMA){
           if(claim.apply.action==="CANCEL"&&this.env.FMCC_ATENDEVENDEIA_CANCELLATION_ENABLED!=="true")deny("cancellation_disabled",503);

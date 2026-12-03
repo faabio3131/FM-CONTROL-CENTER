@@ -9,7 +9,7 @@ import {
 import {
   COMMAND_LICENSE_APPLY_SCHEMA, COMMAND_LICENSE_RENEW_SCHEMA, COMMAND_LICENSE_TRANSITION_SCHEMA, commandLicenseCanonicalJson, commandLicenseSha256, licenseId,
   parseCommandLicenseApplyBody, parseCommandLicenseMutationBody, parseCommandLicenseTransitionBody, sameCommandLicenseScope, type CommandLicenseApplyRequest, type CommandLicenseMutationRequest, type CommandLicenseResult,
-  type CommandLicensePlanCode,
+  type CommandLicensePlanCode, type CommandLicenseKind, isCommandLicenseFenceRecord, type CommandLicenseFenceRecord,
 } from "@/domain/integration/atendevendeia-license-contract";
 import type { TenantContext } from "@/domain/security/tenant-context";
 import { buildAtendeSuspension, type AtendeSuspensionInput, type AtendeSuspensionInvoice, type AtendeSuspensionObservation, type AtendeSuspensionPolicy, type AtendeSuspendDueInput, type AtendeSuspendPolicyInput, type AtendeRetireSuspensionInput } from "@/domain/billing/atende-native-suspension";
@@ -67,6 +67,7 @@ export interface AtendeOutboxRow {
   revision: number; body: string; body_sha256: string; state: string; claim_token: string | null;
   lease_until: Date | null; attempts: number; receipt: CommandLicenseResult["receipt"];
   current_projection: CommandLicenseResult["current"] | null; review_required: string | null;
+  fence_attempts:number; next_fence_at:Date|null; fence:CommandLicenseFenceRecord|null;
   apply_attempts: number; readback_attempts: number; next_apply_at: Date | null; next_receipt_at: Date | null;
   last_not_found_at: Date | null; last_not_found_current: CommandLicenseResult["current"] | null;
   last_not_found_proof_revision: number | null;
@@ -76,7 +77,7 @@ export interface AtendeProofClaim {
 }
 export interface AtendeDeliveryClaim {
   outbox: AtendeOutboxRow; apply: CommandLicenseMutationRequest; source: NativeLicenseSource;
-  claim: string; kind: "apply" | "receipt";
+  claim: string; kind: CommandLicenseKind;
 }
 export interface AtendeLicenseOptions {
   plans: { id: string; planCode: string; name: string; amountMinor: string; currency: string; interval: string; status: string }[];
@@ -739,7 +740,7 @@ export class PostgresAtendeLicenseRepository {
         snapshotMatches;
     } catch { return false; }
   }
-  async claimDelivery(context: TenantContext, productId: string, commandId: string, kind: "apply" | "receipt", now: Date, retryExact = false, allowCancellation = false, allowSuspension = false): Promise<AtendeDeliveryClaim> {
+  async claimDelivery(context: TenantContext, productId: string, commandId: string, kind: CommandLicenseKind, now: Date, retryExact = false, allowCancellation = false, allowSuspension = false): Promise<AtendeDeliveryClaim> {
     return this.tx(async tx => {
       await this.lock(tx, context.tenantId, productId);
       const o = (await tx.query<AtendeOutboxRow>("SELECT * FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND product_id=$2 AND id=$3 FOR UPDATE", [context.tenantId, productId, commandId])).rows[0];
@@ -758,6 +759,12 @@ export class PostgresAtendeLicenseRepository {
         (o.next_apply_at !== null && o.next_apply_at > now))) deny(o.apply_attempts >= ATENDE_LICENSE_MAX_APPLY_ATTEMPTS ? "apply_budget_exhausted" : "apply_backoff_required");
       if (kind === "receipt" && (o.readback_attempts >= ATENDE_LICENSE_MAX_RECEIPT_ATTEMPTS ||
         (o.next_receipt_at !== null && o.next_receipt_at > now))) deny(o.readback_attempts >= ATENDE_LICENSE_MAX_RECEIPT_ATTEMPTS ? "receipt_budget_exhausted" : "receipt_backoff_required");
+      if(kind==="fence"){
+        if(!allowSuspension||o.operation_kind!=="SUSPEND"||!["unknown","blocked"].includes(o.state)||o.receipt||o.fence||
+          o.apply_attempts<1||o.fence_attempts>=12||(o.next_fence_at&&o.next_fence_at>now))deny("suspension_fence_denied");
+        const d=await this.decision(tx,context.tenantId,productId,o.decision_id);
+        if(d.operation_kind!=="SUSPEND"||!d.verified_at||now.getTime()-d.verified_at.getTime()<=ATENDE_LICENSE_PROOF_TTL_MS)deny("suspension_fence_not_due");
+      }
       const source = await this.currentAuthority(tx, context, o, now, kind === "apply");
       if (commandLicenseSha256(o.body) !== o.body_sha256) deny("immutable_body_corrupt");
       const apply = parseCommandLicenseMutationBody(Buffer.from(o.body));
@@ -778,7 +785,8 @@ export class PostgresAtendeLicenseRepository {
       }
       const claim = randomUUID();
       const row = (await tx.query<AtendeOutboxRow>(`UPDATE fmcc_atende_native_license_outbox SET state='processing',claim_token=$3,lease_until=$4,attempts=attempts+1,
-        apply_attempts=apply_attempts+$5,readback_attempts=readback_attempts+$6,
+        apply_attempts=apply_attempts+$5,readback_attempts=readback_attempts+$6,fence_attempts=fence_attempts+$8,
+        next_fence_at=CASE WHEN $8=1 THEN $7::timestamptz ELSE next_fence_at END,
         next_apply_at=CASE WHEN $5=1 THEN $7::timestamptz ELSE next_apply_at END,
         next_receipt_at=CASE WHEN $6=1 THEN $7::timestamptz ELSE next_receipt_at END,
         last_not_found_at=CASE WHEN $5=1 THEN NULL ELSE last_not_found_at END,
@@ -786,8 +794,8 @@ export class PostgresAtendeLicenseRepository {
         last_not_found_proof_revision=CASE WHEN $5=1 THEN NULL ELSE last_not_found_proof_revision END
         WHERE tenant_id=$1 AND id=$2 RETURNING *`,
         [context.tenantId, o.id, claim, new Date(now.getTime() + ATENDE_LICENSE_LEASE_MS), kind === "apply" ? 1 : 0,
-          kind === "receipt" ? 1 : 0, new Date(now.getTime() + atendeLicenseBackoff(kind === "apply" ? o.apply_attempts + 1 : o.readback_attempts + 1))])).rows[0];
-      await this.audit(tx, context, kind === "receipt" ? "receipt_readback_started" : retryExact ? "retry_exact_started" : "dispatch_started", o.id);
+          kind === "receipt" ? 1 : 0, new Date(now.getTime() + atendeLicenseBackoff(kind === "apply" ? o.apply_attempts + 1 : kind==="fence"?o.fence_attempts+1:o.readback_attempts + 1)),kind==="fence"?1:0])).rows[0];
+      await this.audit(tx, context, kind==="fence"?"suspension_fence_started":kind === "receipt" ? "receipt_readback_started" : retryExact ? "retry_exact_started" : "dispatch_started", o.id);
       return { outbox: row, apply, source, claim, kind };
     });
   }
@@ -804,6 +812,24 @@ export class PostgresAtendeLicenseRepository {
       await this.lock(tx, context.tenantId, claim.outbox.product_id);
       const o = (await tx.query<AtendeOutboxRow>("SELECT * FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND id=$2 FOR UPDATE", [context.tenantId, claim.outbox.id])).rows[0];
       if (!o || o.claim_token !== claim.claim || o.state !== "processing" || !o.lease_until || o.lease_until <= now) deny("delivery_claim_lost");
+      if(result?.outcome==="FENCED"){
+        const fence=result.fence,apply=claim.apply;
+        const b=await this.binding(tx,context.tenantId,o.product_id,o.license_id);
+        if(claim.kind!=="fence"||o.operation_kind!=="SUSPEND"||o.receipt||o.fence||apply.schema_version!==COMMAND_LICENSE_TRANSITION_SCHEMA||
+          apply.action!=="SUSPEND"||!apply.financial_reference||!isCommandLicenseFenceRecord(fence)||
+          fence.command_id!==o.id||fence.license_id!==o.license_id||fence.body_sha256!==o.body_sha256||fence.revision!==o.revision||
+          fence.expected_revision!==apply.expected_revision||fence.expected_projection_sha256!==apply.expected_projection_sha256||
+          !sameCommandLicenseScope(fence.scope,apply.scope)||Date.parse(fence.fenced_at)>now.getTime()||
+          Date.parse(fence.fenced_at)-Date.parse(apply.financial_reference.observed_at)<=ATENDE_LICENSE_PROOF_TTL_MS||
+          b.last_revision!==apply.expected_revision||b.projection_sha256!==apply.expected_projection_sha256||b.review_required||
+          result.current.integrity!=="CONSISTENT"||result.current.revision!==b.last_revision||result.current.projection_sha256!==b.projection_sha256)
+          deny("suspension_fence_mismatch");
+        await this.currentAuthority(tx,context,o,now,false);
+        await tx.query("UPDATE fmcc_atende_native_license_outbox SET state='superseded',fence=$3,current_projection=$4,claim_token=NULL,lease_until=NULL,review_required=NULL,last_error='superseded_after_remote_fence' WHERE tenant_id=$1 AND id=$2",[context.tenantId,o.id,fence,result.current]);
+        await tx.query("UPDATE fmcc_atende_native_license_decision SET proof_state='superseded',proof_claim=NULL WHERE tenant_id=$1 AND product_id=$2 AND id=$3",[context.tenantId,o.product_id,o.decision_id]);
+        await this.audit(tx,context,"suspension_fence_confirmed",o.id);
+        return {commandId:o.id,state:"superseded",reviewRequired:null};
+      }
       // A late authenticated receipt is evaluated against its own application
       // instant, not the readback time. Current finance and scope are still rechecked.
       const applied=result?.receipt;
@@ -920,7 +946,7 @@ export class PostgresAtendeLicenseRepository {
         FROM fmcc_atende_native_license_mapping WHERE tenant_id=$1 AND product_id=$2 ORDER BY created_at DESC,id DESC LIMIT 101`, [context.tenantId, productId])).rows;
       const decisions = (await client.query(`SELECT id,license_id,invoice_id,command_id,terms,proof_state,proof_outcome,proof_revision,proof_claimed_at,verified_at,created_at
         FROM fmcc_atende_native_license_decision WHERE tenant_id=$1 AND product_id=$2 AND operation_kind='GRANT' ORDER BY created_at DESC,id DESC LIMIT 101`, [context.tenantId, productId])).rows;
-      const rawCommands = (await client.query(`SELECT id,license_id,decision_id,invoice_id,operation_kind,revision,body,body_sha256,state,attempts,apply_attempts,readback_attempts,next_apply_at,next_receipt_at,last_not_found_at,last_not_found_proof_revision,lease_until,receipt,current_projection,review_required,last_error,created_at,delivered_at
+      const rawCommands = (await client.query(`SELECT id,license_id,decision_id,invoice_id,operation_kind,revision,body,body_sha256,state,attempts,apply_attempts,readback_attempts,next_apply_at,next_receipt_at,fence_attempts,next_fence_at,fence,last_not_found_at,last_not_found_proof_revision,lease_until,receipt,current_projection,review_required,last_error,created_at,delivered_at
         FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND product_id=$2 ORDER BY created_at DESC,id DESC LIMIT 101`, [context.tenantId, productId])).rows;
       const commands = rawCommands.map(row => {
         let request: CommandLicenseMutationRequest;

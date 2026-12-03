@@ -67,6 +67,7 @@ export const atendeNativeLicenseOutbox = pgTable("fmcc_atende_native_license_out
   leaseUntil: timestamp("lease_until", { withTimezone: true }), attempts: integer("attempts").notNull().default(0),
   applyAttempts: integer("apply_attempts").notNull().default(0), readbackAttempts: integer("readback_attempts").notNull().default(0),
   nextApplyAt: timestamp("next_apply_at", { withTimezone: true }), nextReceiptAt: timestamp("next_receipt_at", { withTimezone: true }),
+  fenceAttempts: integer("fence_attempts").notNull().default(0), nextFenceAt: timestamp("next_fence_at", { withTimezone: true }), fence: jsonb("fence"),
   lastNotFoundAt: timestamp("last_not_found_at", { withTimezone: true }), lastNotFoundCurrent: jsonb("last_not_found_current"),
   lastNotFoundProofRevision: integer("last_not_found_proof_revision"),
   receipt: jsonb("receipt"), currentProjection: jsonb("current_projection"), reviewRequired: text("review_required"),
@@ -78,9 +79,10 @@ export const atendeNativeLicenseOutbox = pgTable("fmcc_atende_native_license_out
   foreignKey({ name: "fmcc_atende_native_outbox_decision_fk", columns: [t.tenantId, t.productId, t.decisionId], foreignColumns: [atendeNativeLicenseDecisions.tenantId, atendeNativeLicenseDecisions.productId, atendeNativeLicenseDecisions.id] }),
   index("fmcc_atende_native_outbox_claim_idx").on(t.tenantId, t.state, t.createdAt),
   check("fmcc_atende_native_outbox_kind_ck", sql`(${t.operationKind} in ('GRANT','SUSPEND') AND ${t.invoiceId} IS NOT NULL) OR (${t.operationKind}='CANCEL' AND ${t.invoiceId} IS NULL)`),
-  check("fmcc_atende_native_outbox_retired_ck",sql`${t.state}<>'superseded' OR (${t.operationKind}='SUSPEND' AND ${t.attempts}=0 AND ${t.receipt} IS NULL AND ${t.claimToken} IS NULL AND ${t.leaseUntil} IS NULL)`),
+  check("fmcc_atende_native_outbox_retired_ck",sql`${t.state}<>'superseded' OR (${t.operationKind}='SUSPEND' AND (${t.attempts}=0 OR ${t.fence} IS NOT NULL) AND ${t.receipt} IS NULL AND ${t.claimToken} IS NULL AND ${t.leaseUntil} IS NULL)`),
   check("fmcc_atende_native_outbox_state_ck", sql`${t.state} in ('pending','processing','unknown','delivered','blocked','superseded')`),
-  check("fmcc_atende_native_outbox_revision_ck", sql`${t.revision}>0 AND ${t.attempts}=${t.applyAttempts}+${t.readbackAttempts} AND ${t.applyAttempts}>=0 AND ${t.applyAttempts}<=3 AND ${t.readbackAttempts}>=0 AND ${t.readbackAttempts}<=12`),
+  check("fmcc_atende_native_outbox_revision_ck", sql`${t.revision}>0 AND ${t.attempts}=${t.applyAttempts}+${t.readbackAttempts}+${t.fenceAttempts} AND ${t.applyAttempts}>=0 AND ${t.applyAttempts}<=3 AND ${t.readbackAttempts}>=0 AND ${t.readbackAttempts}<=12 AND ${t.fenceAttempts}>=0 AND ${t.fenceAttempts}<=12`),
+  check("fmcc_atende_native_outbox_fence_ck",sql`${t.fence} IS NULL OR (${t.state}='superseded' AND ${t.operationKind}='SUSPEND' AND ${t.applyAttempts}>0 AND ${t.fenceAttempts}>0 AND ${t.receipt} IS NULL)`),
 ]);
 
 /** Explicit versioned per-license policy; no inherited or default cancellation. */
