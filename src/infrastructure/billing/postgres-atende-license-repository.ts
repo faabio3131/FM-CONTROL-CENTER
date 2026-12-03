@@ -16,7 +16,7 @@ import { buildAtendeSuspension, type AtendeSuspensionInput, type AtendeSuspensio
 import { fmLocalCivilDate, scheduleVendeDelinquency, type FmApprovedBusinessCalendar } from "@/domain/billing/vende-commercial-policy-v1";
 import { buildAtendeMigration,freezeAtendeMigration,type AtendeMigrationInvoice,type AtendeMigrationObservation, type AtendeMigrationInput, type AtendeMigrationOffer, type AtendeMigrationPolicy, type AtendeMigrationPolicyInput, type AtendeMigrationTerms,type AtendeMigrationRetireInput,type AtendeMigrationReplaceInput } from "@/domain/billing/atende-native-migration";
 import { buildRestoration,freezeRestoration,type RestorationAction,type RestorationInput,type RestorationPolicyInput,type RestorationPolicy,type RestorationTerms,type RestorationPredecessor,type RestorationObservation,type RestorationInvoice,type RestorationRetireInput } from "@/domain/billing/atende-native-restoration";
-import { parseLifecycleJob,lifecycleJobBackoff,ATENDE_LIFECYCLE_JOB_LEASE_MS,ATENDE_LIFECYCLE_JOB_MAX_ATTEMPTS,ATENDE_LIFECYCLE_JOB_MAX_WINDOW_MS,type LifecycleJobInput,type LifecycleJobCancel } from "@/domain/billing/atende-native-lifecycle-job";
+import { parseLifecycleJob,lifecycleJobBackoff,lifecycleRecoveryUuid,ATENDE_LIFECYCLE_JOB_LEASE_MS,ATENDE_LIFECYCLE_JOB_MAX_ATTEMPTS,ATENDE_LIFECYCLE_JOB_MAX_WINDOW_MS,type LifecycleJobInput,type LifecycleJobCancel } from "@/domain/billing/atende-native-lifecycle-job";
 import { buildAtendeCancellation, type AtendeCancellationInput, type AtendeCancellationPolicy, type AtendeCancellationPolicyInput } from "@/domain/billing/atende-native-lifecycle";
 
 export interface AtendeCanonical {
@@ -661,6 +661,10 @@ export class PostgresAtendeLicenseRepository {
   async replaceMigration(context:TenantContext,productId:string,request:AtendeMigrationReplaceInput,now:Date){
     return this.tx(async tx=>{
       await this.lock(tx,context.tenantId,productId);
+      return this.replaceMigrationInTransaction(tx,context,productId,request,now);
+    });
+  }
+  private async replaceMigrationInTransaction(tx:PoolClient,context:TenantContext,productId:string,request:AtendeMigrationReplaceInput,now:Date){
       const {priorDecisionId,input}=request;
       const old=await this.decision(tx,context.tenantId,productId,priorDecisionId);
       if(old.operation_kind!=="MIGRATE_PLAN"||old.proof_state!=="superseded"||old.license_id!==input.licenseId||old.terms.input.targetMappingId!==input.targetMappingId||
@@ -696,7 +700,6 @@ export class PostgresAtendeLicenseRepository {
         VALUES($1,$2,$3,'user','atende.license.migration_replacement_prepared','atende_license_decision',$4,'success',$5,$6,$7)`,
         [randomUUID(),context.tenantId,context.userId,d.id,context.correlationId,{productId,invoiceId:d.invoice_id,priorDecisionId:old.id,priorCommandId:old.command_id},now]);
       return {decisionId:d.id,invoiceId:d.invoice_id,terms,state:d.proof_state};
-    });
   }
   private async migrationContext(tx:PoolClient,context:TenantContext,d:MigrationDecisionRow,now:Date){
     const s=await this.migrationTerms(tx,context,d.product_id,d.terms.input,now);
@@ -1418,6 +1421,82 @@ export class PostgresAtendeLicenseRepository {
       [tenant, now, ATENDE_LICENSE_MAX_RECEIPT_ATTEMPTS, limit]);
     return rows.rows;
   }
+  /** Discovery is not authority: each operation is rechecked under product and row locks.
+   * Only explicitly opted-in schedules can be automatically retired or replaced. */
+  async recoveryPending(tenant:string,now:Date,limit=3){
+    if(!Number.isFinite(now.getTime())||!Number.isSafeInteger(limit)||limit<1||limit>3)deny("lifecycle_job_invalid");
+    return (await this.pool.query<{jobId:string;productId:string;commandId:string;action:"SUSPEND"|"MIGRATE_PLAN"|RestorationAction;attempted:boolean;retired:boolean}>(`
+      SELECT j.id AS "jobId",j.product_id AS "productId",o.id AS "commandId",o.operation_kind action,
+        o.apply_attempts>0 attempted,o.state='superseded' retired
+      FROM fmcc_atende_native_lifecycle_job j
+      JOIN fmcc_atende_native_license_outbox o ON o.tenant_id=j.tenant_id AND o.product_id=j.product_id AND o.license_id=j.license_id AND o.id=j.command_id
+      JOIN fmcc_atende_native_license_decision d ON d.tenant_id=o.tenant_id AND d.product_id=o.product_id AND d.id=o.decision_id
+      WHERE j.tenant_id=$1 AND j.state='admitted' AND j.input->'recoverExpired'='true'::jsonb AND j.expires_at>$2
+        AND o.operation_kind IN ('SUSPEND','MIGRATE_PLAN','REACTIVATE','REFUND_REVOKE') AND o.receipt IS NULL
+        AND d.verified_at<$2::timestamptz-interval '5 minutes'
+        AND ((o.state IN ('pending','blocked') AND o.attempts=0 AND o.claim_token IS NULL AND o.lease_until IS NULL)
+         OR (o.state IN ('unknown','blocked') AND o.apply_attempts>0 AND o.fence_attempts<12 AND (o.next_fence_at IS NULL OR o.next_fence_at<=$2))
+         OR (o.state='processing' AND o.apply_attempts>0 AND o.lease_until<=$2 AND o.fence_attempts<12 AND (o.next_fence_at IS NULL OR o.next_fence_at<=$2))
+         OR (o.state='superseded' AND (o.attempts=0 OR o.fence IS NOT NULL)))
+        AND NOT EXISTS(SELECT 1 FROM fmcc_atende_native_lifecycle_job child WHERE child.tenant_id=j.tenant_id AND child.product_id=j.product_id AND child.license_id=j.license_id AND child.id<>j.id
+          AND (child.state IN ('pending','processing') OR child.input->>'approvalReference'=('recovery:'||j.id::text)))
+      ORDER BY j.created_at,j.id LIMIT $3`,[tenant,now,limit])).rows;
+  }
+  private async recoveryParent(tx:PoolClient,context:TenantContext,productId:string,jobId:string,commandId:string,now:Date){
+    const j=(await tx.query<LifecycleJobRow>("SELECT * FROM fmcc_atende_native_lifecycle_job WHERE tenant_id=$1 AND product_id=$2 AND id=$3 FOR UPDATE",[context.tenantId,productId,jobId])).rows[0];
+    if(!j||j.state!=="admitted"||j.command_id!==commandId||j.expires_at<=now||j.input.recoverExpired!==true||nativeFingerprint(parseLifecycleJob(j.input))!==j.input_sha256)deny("lifecycle_recovery_denied");
+    const o=(await tx.query<AtendeOutboxRow>("SELECT * FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND product_id=$2 AND id=$3 FOR UPDATE",[context.tenantId,productId,commandId])).rows[0];
+    if(!o||o.license_id!==j.license_id||o.receipt||!["SUSPEND","MIGRATE_PLAN","REACTIVATE","REFUND_REVOKE"].includes(o.operation_kind))deny("lifecycle_recovery_denied");
+    const d=await this.decision(tx,context.tenantId,productId,o.decision_id),op=j.input.operation;
+    if(d.operation_kind!==o.operation_kind||d.license_id!==j.license_id||!d.verified_at||now.getTime()-d.verified_at.getTime()<=ATENDE_LICENSE_PROOF_TTL_MS||
+      ("decisionId" in op?op.kind!=="MIGRATION_PROOF"||op.decisionId!==d.id:op.input.operationId!==d.operation_id||nativeFingerprint(op.input)!==d.input_hash))deny("lifecycle_recovery_denied");
+    const b=await this.binding(tx,context.tenantId,productId,j.license_id);await this.cancellationScope(tx,b,false);
+    const req=parseCommandLicenseTransitionBody(Buffer.from(o.body));
+    if(commandLicenseSha256(o.body)!==o.body_sha256||b.review_required||b.last_revision!==req.expected_revision||b.projection_sha256!==req.expected_projection_sha256)deny("lifecycle_recovery_denied");
+    return {j,o,d,b,op};
+  }
+  async revalidateRecovery(context:TenantContext,productId:string,jobId:string,commandId:string,now:Date){
+    return this.tx(async tx=>{await this.lock(tx,context.tenantId,productId);await this.recoveryParent(tx,context,productId,jobId,commandId,now);});
+  }
+  async recoverExpiredJob(context:TenantContext,productId:string,jobId:string,commandId:string,now:Date){
+    return this.tx(async tx=>{
+      await this.lock(tx,context.tenantId,productId);
+      const {j,o,d,b,op}=await this.recoveryParent(tx,context,productId,jobId,commandId,now);
+      const id=lifecycleRecoveryUuid(nativeFingerprint({parent:j.id,command:o.id,purpose:"recovery-job-v1"}));
+      const prior=(await tx.query<LifecycleJobRow>("SELECT * FROM fmcc_atende_native_lifecycle_job WHERE id=$1 FOR UPDATE",[id])).rows[0];
+      if(prior){if(prior.tenant_id!==j.tenant_id||prior.product_id!==j.product_id||prior.license_id!==j.license_id||prior.input.approvalReference!=="recovery:"+j.id)deny("lifecycle_recovery_denied");return {jobId:id,state:prior.state};}
+      const competing=await tx.query("SELECT 1 FROM fmcc_atende_native_lifecycle_job WHERE tenant_id=$1 AND product_id=$2 AND license_id=$3 AND state IN ('pending','processing')",[j.tenant_id,productId,b.id]);
+      if(competing.rowCount)deny("lifecycle_job_conflict");
+      // A new decision is allowed only for provably unsent or durably fenced bytes.
+      if(o.state!=="superseded"){
+        if(!["pending","blocked"].includes(o.state)||o.attempts!==0||o.claim_token||o.lease_until||o.fence)deny("lifecycle_recovery_denied");
+        await tx.query("UPDATE fmcc_atende_native_license_outbox SET state='superseded',last_error='superseded_before_io' WHERE tenant_id=$1 AND id=$2",[context.tenantId,o.id]);
+        await tx.query("UPDATE fmcc_atende_native_license_decision SET proof_state='superseded',proof_claim=NULL WHERE tenant_id=$1 AND id=$2",[context.tenantId,d.id]);
+        await this.audit(tx,context,"lifecycle_recovery_unsent_retired",o.id);
+      }else if(d.proof_state!=="superseded"||o.attempts>0&&!o.fence)deny("lifecycle_recovery_denied");
+      const operationId=lifecycleRecoveryUuid(nativeFingerprint({parent:j.id,command:o.id,purpose:"recovery-decision-v1"}));
+      let operation:LifecycleJobInput["operation"];
+      if(op.kind==="SUSPEND"&&d.operation_kind==="SUSPEND"){
+        const input={...op.input,operationId};
+        await this.suspensionContext(tx,context,productId,input,now);
+        operation={kind:"SUSPEND",input};
+      }else if(op.kind==="RESTORATION"&&(d.operation_kind==="REACTIVATE"||d.operation_kind==="REFUND_REVOKE")){
+        const input={...op.input,operationId};
+        await this.restorationContext(tx,context,productId,input,now);
+        operation={kind:"RESTORATION",input};
+      }else if(op.kind==="MIGRATION_PROOF"&&d.operation_kind==="MIGRATE_PLAN"){
+        const replacement=await this.replaceMigrationInTransaction(tx,context,productId,{priorDecisionId:d.id,input:{...d.terms.input,operationId}},now);
+        operation={kind:"MIGRATION_PROOF",decisionId:replacement.decisionId};
+      }else return deny("lifecycle_recovery_denied");
+      // Keep the original expiry and approvals; child may not recursively replace itself.
+      const input=parseLifecycleJob({operationId:id,licenseId:j.license_id,runAt:now.toISOString(),expiresAt:j.expires_at.toISOString(),
+        approvalReference:"recovery:"+j.id,operation,recoverExpired:false});
+      await tx.query(`INSERT INTO fmcc_atende_native_lifecycle_job(id,tenant_id,product_id,license_id,actor_id,input,input_sha256,run_at,expires_at,next_at)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$8)`,[id,j.tenant_id,productId,j.license_id,j.actor_id,input,nativeFingerprint(input),input.runAt,input.expiresAt]);
+      await this.audit(tx,context,"lifecycle_recovery_scheduled",id);
+      return {jobId:id,state:"pending"};
+    });
+  }
   async blockBeforeDelivery(context: TenantContext, productId: string, commandId: string, code: string): Promise<void> {
     await this.tx(async tx => {
       await this.lock(tx, context.tenantId, productId);
@@ -1429,6 +1508,7 @@ export class PostgresAtendeLicenseRepository {
   async scheduleLifecycleJob(context:TenantContext,productId:string,input:LifecycleJobInput,now:Date){
     return this.tx(async tx=>{
       await this.lock(tx,context.tenantId,productId);
+      if(input.approvalReference.startsWith("recovery:"))deny("lifecycle_job_invalid",400);
       const hash=nativeFingerprint(input);
       const prior=(await tx.query<LifecycleJobRow>("SELECT * FROM fmcc_atende_native_lifecycle_job WHERE id=$1 FOR UPDATE",[input.operationId])).rows[0];
       if(prior){

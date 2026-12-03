@@ -33,6 +33,7 @@ export class AtendeNativeLicenseService {
         migrationEnabled: this.env.FMCC_ATENDEVENDEIA_MIGRATION_ENABLED === "true",
         restorationEnabled: this.env.FMCC_ATENDEVENDEIA_RESTORATION_ENABLED === "true",
         jobsEnabled: this.env.FMCC_ATENDEVENDEIA_LIFECYCLE_JOBS_ENABLED === "true",
+        recoveryEnabled: this.env.FMCC_ATENDEVENDEIA_LIFECYCLE_RECOVERY_ENABLED === "true",
         maxApplyAttempts: ATENDE_LICENSE_MAX_APPLY_ATTEMPTS, maxReceiptAttempts: ATENDE_LICENSE_MAX_RECEIPT_ATTEMPTS } };
   }
   async publishMigrationPolicy(context:TenantContext,proof:StepUpProof,productId:string,input:unknown){
@@ -111,7 +112,9 @@ export class AtendeNativeLicenseService {
   async scheduleLifecycleJob(context:TenantContext,proof:StepUpProof,productId:string,value:unknown){
     this.authority(context,productId,proof);
     if(this.env.FMCC_ATENDEVENDEIA_LIFECYCLE_JOBS_ENABLED!=="true")deny("lifecycle_jobs_disabled",503);
-    return this.repository.scheduleLifecycleJob(context,productId,parseLifecycleJob(value),this.clock());
+    const input=parseLifecycleJob(value);
+    if(input.recoverExpired&&this.env.FMCC_ATENDEVENDEIA_LIFECYCLE_RECOVERY_ENABLED!=="true")deny("lifecycle_recovery_disabled",503);
+    return this.repository.scheduleLifecycleJob(context,productId,input,this.clock());
   }
   async cancelLifecycleJob(context:TenantContext,proof:StepUpProof,productId:string,value:unknown){
     this.authority(context,productId,proof);
@@ -220,7 +223,7 @@ export class AtendeNativeLicenseService {
     this.authority(context, productId, proof); nativeUuid(commandId);
     return this.deliver(context, productId, commandId, "apply", true);
   }
-  private async deliver(context: TenantContext, productId: string, commandId: string, kind: CommandLicenseKind, retryExact = false, verifyAuthority?:()=>void,fenceAction?:"SUSPEND"|"MIGRATE_PLAN"|"RESTORATION") {
+  private async deliver(context: TenantContext, productId: string, commandId: string, kind: CommandLicenseKind, retryExact = false, verifyAuthority?:()=>void|Promise<void>,fenceAction?:"SUSPEND"|"MIGRATE_PLAN"|"RESTORATION") {
     if (this.env.FMCC_ATENDEVENDEIA_LICENSE_ENABLED !== "true") deny("sender_disabled", 503);
     let claim;
     try { claim = await this.repository.claimDelivery(context, productId, commandId, kind, this.clock(), retryExact, this.env.FMCC_ATENDEVENDEIA_CANCELLATION_ENABLED==="true",this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED==="true"&&(kind!=="fence"||fenceAction==="SUSPEND"),this.env.FMCC_ATENDEVENDEIA_MIGRATION_ENABLED==="true"&&(kind!=="fence"||fenceAction==="MIGRATE_PLAN"),this.env.FMCC_ATENDEVENDEIA_RESTORATION_ENABLED==="true"&&(kind!=="fence"||fenceAction==="RESTORATION")); }
@@ -232,7 +235,7 @@ export class AtendeNativeLicenseService {
     let result = null;
     try {
       result = await this.transport.exchange(kind, claim.source, claim.outbox.body, async (postIO = false) => {
-        verifyAuthority?.();
+        await verifyAuthority?.();
         if(kind==="fence"&&(fenceAction==="RESTORATION"?this.env.FMCC_ATENDEVENDEIA_RESTORATION_ENABLED!=="true":fenceAction==="MIGRATE_PLAN"?this.env.FMCC_ATENDEVENDEIA_MIGRATION_ENABLED!=="true":this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED!=="true"))deny("fence_disabled",503);
         if (this.env.FMCC_ATENDEVENDEIA_LICENSE_ENABLED !== "true") deny("sender_disabled", 503);
         if(kind==="apply"&&!postIO&&claim.apply.schema_version===COMMAND_LICENSE_TRANSITION_SCHEMA){
@@ -310,6 +313,29 @@ export class AtendeNativeLicenseService {
         }
       }
     }
-    return { processed: results.length, results, ...(jobs.length?{jobs}:{}) };
+    const recovery:{jobId:string;state:string}[]=[];
+    const recoveryEnabled=()=>this.env.FMCC_ATENDEVENDEIA_LIFECYCLE_RECOVERY_ENABLED==="true"&&this.env.FMCC_ATENDEVENDEIA_LIFECYCLE_JOBS_ENABLED==="true"&&
+      this.env.FMCC_ATENDEVENDEIA_LICENSE_RECONCILIATION_ENABLED==="true"&&this.env.FMCC_ATENDEVENDEIA_LICENSE_WORKER_ENABLED==="true"&&
+      this.env.FMCC_ATENDEVENDEIA_LICENSE_ENABLED==="true"&&this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED==="true";
+    if(recoveryEnabled()){
+      for(const item of await this.repository.recoveryPending(tenantId,this.clock())){
+        const actionEnabled=()=>item.action==="SUSPEND"?this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED==="true":
+          item.action==="MIGRATE_PLAN"?this.env.FMCC_ATENDEVENDEIA_MIGRATION_ENABLED==="true":this.env.FMCC_ATENDEVENDEIA_RESTORATION_ENABLED==="true";
+        if(!recoveryEnabled())break;if(!actionEnabled())continue;
+        const authority=async()=>{if(!recoveryEnabled()||!actionEnabled())deny("lifecycle_recovery_disabled",503);
+          await this.repository.revalidateRecovery(context,item.productId,item.jobId,item.commandId,this.clock());};
+        try{
+          await authority();
+          if(item.attempted&&!item.retired){
+            const result=await this.deliver(context,item.productId,item.commandId,"fence",false,authority,item.action==="SUSPEND"?"SUSPEND":item.action==="MIGRATE_PLAN"?"MIGRATE_PLAN":"RESTORATION");
+            results.push(result);
+            if(result.state!=="superseded")continue;
+          }
+          await authority();
+          recovery.push(await this.repository.recoverExpiredJob(context,item.productId,item.jobId,item.commandId,this.clock()));
+        }catch{recovery.push({jobId:item.jobId,state:"needs_attention"});}
+      }
+    }
+    return { processed: results.length, results, ...(jobs.length?{jobs}:{}),...(recovery.length?{recovery}:{}) };
   }
 }

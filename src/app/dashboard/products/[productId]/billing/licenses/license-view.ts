@@ -60,7 +60,7 @@ export interface AtendeLicenseView {
   };
   lifecycle: { bindings: {id:string;local_tenant_id:string;last_revision:number;period_end:string|null;lifecycle_status:string;review_required:string|null;policy_id:string|null;version:number|null;enabled:boolean|null;approval_reference:string|null}[];
     cancellations: {id:string;license_id:string;command_id:string;terms:AtendeCancellationInput;created_at:string}[];truncated:boolean };
-  capabilities: { deliveryEnabled: boolean; verificationEnabled: boolean; workerEnabled: boolean; renewalInvoiceEnabled: boolean; cancellationEnabled: boolean; suspensionEnabled?: boolean; migrationEnabled?:boolean;restorationEnabled?:boolean;jobsEnabled?:boolean;
+  capabilities: { deliveryEnabled: boolean; verificationEnabled: boolean; workerEnabled: boolean; renewalInvoiceEnabled: boolean; cancellationEnabled: boolean; suspensionEnabled?: boolean; migrationEnabled?:boolean;restorationEnabled?:boolean;jobsEnabled?:boolean;recoveryEnabled?:boolean;
     maxApplyAttempts: number; maxReceiptAttempts: number };
 }
 export type LicenseAction =
@@ -161,6 +161,7 @@ export function readAtendeLicenseView(value: unknown, observedAt?: number): Aten
       ...(capabilities.migrationEnabled===undefined?{}:{migrationEnabled:boolean(capabilities.migrationEnabled)}),
       ...(capabilities.restorationEnabled===undefined?{}:{restorationEnabled:boolean(capabilities.restorationEnabled)}),
       ...(capabilities.jobsEnabled===undefined?{}:{jobsEnabled:boolean(capabilities.jobsEnabled)}),
+      ...(capabilities.recoveryEnabled===undefined?{}:{recoveryEnabled:boolean(capabilities.recoveryEnabled)}),
       maxApplyAttempts: integer(capabilities.maxApplyAttempts), maxReceiptAttempts: integer(capabilities.maxReceiptAttempts) },
     lifecycle: { truncated: boolean(lifecycle.truncated), bindings: rows(lifecycle.bindings,b=>({id:string(b.id),local_tenant_id:string(b.local_tenant_id),last_revision:integer(b.last_revision),period_end:nullableDate(b.period_end),lifecycle_status:string(b.lifecycle_status),review_required:nullableString(b.review_required),policy_id:nullableString(b.policy_id),version:b.version===null?null:integer(b.version),enabled:b.enabled===null?null:boolean(b.enabled),approval_reference:nullableString(b.approval_reference)})),
       cancellations:rows(lifecycle.cancellations,d=>{const t=record(d.terms);return {id:string(d.id),license_id:string(d.license_id),command_id:string(d.command_id),created_at:date(d.created_at),terms:{operationId:string(t.operationId),licenseId:string(t.licenseId),expectedRevision:integer(t.expectedRevision),effectiveAt:date(t.effectiveAt),policyId:string(t.policyId),policyVersion:integer(t.policyVersion),approvalReference:string(t.approvalReference),consentReference:string(t.consentReference)}};}) },

@@ -10,10 +10,12 @@ type DecisionJob={kind:"RENEW_PROOF"|"MIGRATION_PROOF";decisionId:string};
 type SuspensionJob={kind:"SUSPEND";input:AtendeSuspensionInput};
 type RestorationJob={kind:"RESTORATION";input:RestorationInput};
 export type LifecycleJobOperation=DecisionJob|SuspensionJob|RestorationJob;
-export interface LifecycleJobInput {operationId:string;licenseId:string;runAt:string;expiresAt:string;approvalReference:string;operation:LifecycleJobOperation}
+export interface LifecycleJobInput {operationId:string;licenseId:string;runAt:string;expiresAt:string;approvalReference:string;operation:LifecycleJobOperation;recoverExpired?:boolean}
 const reference=(v:unknown):v is string=>typeof v==="string"&&/^[A-Za-z0-9][A-Za-z0-9._:/#-]{2,255}$/.test(v);
 export function parseLifecycleJob(value:unknown):LifecycleJobInput{
- if(!licenseExact(value,["operationId","licenseId","runAt","expiresAt","approvalReference","operation"])||
+ const keys=["operationId","licenseId","runAt","expiresAt","approvalReference","operation"];
+ if(!(licenseExact(value,keys)||licenseExact(value,[...keys,"recoverExpired"]))||
+ (value.recoverExpired!==undefined&&typeof value.recoverExpired!=="boolean")||
  !licenseUuid(value.operationId)||!licenseUuid(value.licenseId)||!licenseIso(value.runAt)||!licenseIso(value.expiresAt)||
  !reference(value.approvalReference)||value.runAt>=value.expiresAt||Date.parse(value.expiresAt)-Date.parse(value.runAt)>ATENDE_LIFECYCLE_JOB_MAX_WINDOW_MS)
  deny("lifecycle_job_invalid",400);
@@ -28,7 +30,9 @@ export function parseLifecycleJob(value:unknown):LifecycleJobInput{
   const input=parseRestoration(op.input);if(input.licenseId!==value.licenseId)deny("lifecycle_job_scope_invalid",400);
   operation={kind:"RESTORATION",input};
  }else return deny("lifecycle_job_invalid",400);
- return {operationId:value.operationId,licenseId:value.licenseId,runAt:value.runAt,expiresAt:value.expiresAt,approvalReference:value.approvalReference,operation};
+ if(value.recoverExpired===true&&operation.kind==="RENEW_PROOF")deny("lifecycle_job_recovery_not_applicable",400);
+ return {operationId:value.operationId,licenseId:value.licenseId,runAt:value.runAt,expiresAt:value.expiresAt,approvalReference:value.approvalReference,operation,
+ ...(value.recoverExpired===undefined?{}:{recoverExpired:value.recoverExpired})};
 }
 export interface LifecycleJobCancel {jobId:string;approvalReference:string}
 export function parseLifecycleJobCancel(value:unknown):LifecycleJobCancel{
@@ -37,4 +41,10 @@ export function parseLifecycleJobCancel(value:unknown):LifecycleJobCancel{
 }
 export function lifecycleJobBackoff(attempts:number):number{
  return Math.min(6*3600000,15*60000*2**Math.min(Math.max(attempts-1,0),5));
+}
+
+/** Stable child identifiers: one replacement per authorized parent, not one per retry. */
+export function lifecycleRecoveryUuid(hash:string):string{
+ if(!/^[a-f0-9]{64}$/.test(hash))deny("lifecycle_job_integrity_invalid");
+ return hash.slice(0,8)+"-"+hash.slice(8,12)+"-4"+hash.slice(13,16)+"-8"+hash.slice(17,20)+"-"+hash.slice(20,32);
 }

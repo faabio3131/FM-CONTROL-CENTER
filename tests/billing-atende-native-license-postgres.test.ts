@@ -87,6 +87,37 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
         await pool.query(`DELETE FROM ${table} WHERE tenant_id IN ($1,$2)`, [tenant, foreignTenant]);
     } finally { delete process.env.FM_COMMAND_PLATFORM_ORGANIZATION_ID; await pool.end(); }
   });
+  it("C06 automatic recovery replaces only opted-in expired commands on the same invoice",async()=>{
+    const f=await fixture();await pool.query("UPDATE fmcc_billing_invoice SET period_end='2027-01-01T00:00:00Z' WHERE id=$1",[f.invoiceId]);
+    const initial=await queued(f);await service().dispatch(context,proof,productId,initial.commandId);
+    const b=(await pool.query("SELECT id FROM fmcc_atende_native_license_binding WHERE tenant_id=$1 AND subscription_id=$2",[tenant,f.subscriptionId])).rows[0];
+    let current=new Date(now),reads=0,deliveries=0;
+    const flags={...env,FMCC_ATENDEVENDEIA_RESTORATION_ENABLED:"true",FMCC_ATENDEVENDEIA_LIFECYCLE_JOBS_ENABLED:"true",FMCC_ATENDEVENDEIA_LIFECYCLE_RECOVERY_ENABLED:"true",FMCC_ATENDEVENDEIA_LICENSE_RECONCILIATION_ENABLED:"true"};
+    const svc=new AtendeNativeLicenseService(repository,{read:async()=>{reads++;return "reversed_verified";}},
+      {exchange:async(_kind,_source,body,check)=>{deliveries++;await check();const answer=result(body);if(answer.receipt)answer.receipt.applied_at=current.toISOString();await check(true);return answer;}},()=>current,flags);
+    const auth=()=>({userId:context.userId,verifiedAt:current});
+    const policy=await svc.publishRestorationPolicy(context,auth(),productId,{action:"REFUND_REVOKE",licenseId:b.id,policyId:"recover_refund",expectedVersion:0,enabled:true,approvalReference:"approval:policy"});
+    await pool.query("UPDATE fmcc_billing_invoice SET status='refunded' WHERE id=$1",[f.invoiceId]);
+    await pool.query("UPDATE fmcc_billing_provider_payment SET status='refunded' WHERE invoice_id=$1",[f.invoiceId]);
+    const input={operationId:randomUUID(),licenseId:b.id,runAt:current.toISOString(),expiresAt:new Date(current.getTime()+86400000).toISOString(),approvalReference:"approval:recovery",recoverExpired:true,
+      operation:{kind:"RESTORATION",input:{action:"REFUND_REVOKE",operationId:randomUUID(),licenseId:b.id,invoiceId:f.invoiceId,expectedRevision:1,policyId:policy.policy_id,policyVersion:policy.version,approvalReference:"approval:refund",consentReference:null}}};
+    await svc.scheduleLifecycleJob(context,auth(),productId,input);
+    const job=await repository.claimLifecycleJob(context,current);expect(job?.id).toBe(input.operationId);
+    const q=await svc.requestRestoration(context,auth(),productId,input.operation.input);
+    expect((await repository.finishLifecycleJob(context,job!,current,null)).state).toBe("admitted");
+    expect(await repository.recoveryPending(tenant,current)).toEqual([]);
+    current=new Date(current.getTime()+300001);
+    expect(await repository.recoveryPending(foreignTenant,current)).toEqual([]);
+    const candidate=(await repository.recoveryPending(tenant,current)).find(x=>x.jobId===input.operationId);expect(candidate?.attempted).toBe(false);
+    const [a,replay]=await Promise.all([repository.recoverExpiredJob(context,productId,input.operationId,q.commandId!,current),repository.recoverExpiredJob(context,productId,input.operationId,q.commandId!,current)]);
+    expect(a).toEqual(replay);expect(a.state).toBe("pending");
+    expect((await outbox(q.commandId!)).state).toBe("superseded");expect(deliveries).toBe(0);
+    expect((await svc.runWorker()).jobs).toEqual([expect.objectContaining({jobId:a.jobId,state:"admitted"})]);
+    expect(reads).toBe(2);expect(deliveries).toBe(1);
+    expect((await pool.query("SELECT lifecycle_status,last_revision FROM fmcc_atende_native_license_binding WHERE id=$1",[b.id])).rows[0]).toEqual({lifecycle_status:"CANCELLED",last_revision:2});
+    expect((await pool.query("SELECT count(*)::int n FROM fmcc_billing_invoice WHERE tenant_id=$1 AND subscription_id=$2",[tenant,f.subscriptionId])).rows[0].n).toBe(1);
+    expect(await repository.recoveryPending(tenant,current)).toEqual([]);
+  });
   it("C06 scheduler persists exact intent, isolates claims and admits verified refund through worker",async()=>{
     const f=await fixture();await pool.query("UPDATE fmcc_billing_invoice SET period_end='2027-01-01T00:00:00Z' WHERE id=$1",[f.invoiceId]);
     const initial=await queued(f);await service().dispatch(context,proof,productId,initial.commandId);

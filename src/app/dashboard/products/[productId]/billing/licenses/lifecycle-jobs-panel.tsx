@@ -9,6 +9,7 @@ const labels:Record<string,string>={pending:"Agendado",processing:"Em processame
 export function LifecycleJobsPanel({productId,view,canWrite,locked,onRefresh}:{productId:string;view:AtendeLicenseView;canWrite:boolean;locked:boolean;onRefresh:()=>Promise<void>}){
  const [selected,setSelected]=useState(""),[start,setStart]=useState(""),[end,setEnd]=useState(""),[approval,setApproval]=useState(""),[consent,setConsent]=useState(""),
  [review,setReview]=useState<Review|null>(null),[password,setPassword]=useState(""),[busy,setBusy]=useState(false),[uncertain,setUncertain]=useState(false),[message,setMessage]=useState("");
+ const [recoverExpired,setRecoverExpired]=useState(false);
  const flight=useRef(false),jobs=view.jobs;
  const writable=!!(jobs&&!jobs.truncated&&view.capabilities.jobsEnabled&&canWrite&&!view.truncated.commands&&!view.truncated.decisions);
  const candidates:Candidate[]=[];
@@ -34,7 +35,7 @@ export function LifecycleJobsPanel({productId,view,canWrite,locked,onRefresh}:{p
   e.preventDefault();if(!writable||locked||busy||!candidate||active||!refOk(approval)||candidate.consent&&!refOk(consent))return;
   const runAt=utcInput(start),expiresAt=utcInput(end);
   if(!runAt||!expiresAt||runAt>=expiresAt||Date.parse(expiresAt)<=view.observedAt||Date.parse(expiresAt)-view.observedAt>90*86400000){setMessage("Informe uma janela UTC válida de até 90 dias.");return;}
-  setMessage("");setUncertain(false);setPassword("");setReview({action:"schedule_lifecycle_job",label:candidate.label,input:{operationId:crypto.randomUUID(),licenseId:candidate.licenseId,runAt,expiresAt,approvalReference:approval,operation:candidate.operation(approval,consent)}});
+  setMessage("");setUncertain(false);setPassword("");setReview({action:"schedule_lifecycle_job",label:candidate.label,input:{operationId:crypto.randomUUID(),licenseId:candidate.licenseId,runAt,expiresAt,approvalReference:approval,operation:candidate.operation(approval,consent),...(recoverExpired&&view.capabilities.recoveryEnabled&&!candidate.key.startsWith("renew:")?{recoverExpired:true}:{})}});
  }
  async function confirm(e:FormEvent<HTMLFormElement>){
   e.preventDefault();if(!review||!writable||locked||flight.current||!password.trim())return;
@@ -54,15 +55,16 @@ export function LifecycleJobsPanel({productId,view,canWrite,locked,onRefresh}:{p
  <p>Verifica a fatura e a política autorizadas na janela aprovada. Não cria cobranças, não emite reembolso e não confirma entrega sem recibo.</p>
  {!writable?<p role="status">Agendamentos indisponíveis: consulta completa e autorização FM necessárias.</p>:review?
  <><dl className={styles.details}><div><dt>Operação</dt><dd>{review.label}</dd></div><div><dt>Aprovação</dt><dd>{review.input.approvalReference}</dd></div>
- {review.action==="schedule_lifecycle_job"?<><div><dt>Licença</dt><dd>{review.input.licenseId}</dd></div><div><dt>Início UTC</dt><dd>{dateLabel(review.input.runAt)}</dd></div><div><dt>Expiração UTC</dt><dd>{dateLabel(review.input.expiresAt)}</dd></div>{"input" in review.input.operation?<div><dt>Fatura e autorização da decisão</dt><dd>{review.input.operation.input.invoiceId} · {review.input.operation.input.approvalReference}{"consentReference" in review.input.operation.input?" · "+(review.input.operation.input.consentReference??"Revisão de estorno"):""}</dd></div>:null}</>:null}</dl>
+ {review.action==="schedule_lifecycle_job"?<><div><dt>Licença</dt><dd>{review.input.licenseId}</dd></div><div><dt>Início UTC</dt><dd>{dateLabel(review.input.runAt)}</dd></div><div><dt>Expiração UTC</dt><dd>{dateLabel(review.input.expiresAt)}</dd></div><div><dt>Recuperação automática</dt><dd>{review.input.recoverExpired?"Uma substituição, mesma fatura, nova prova, sem reenvio cego":"Não autorizada"}</dd></div>{"input" in review.input.operation?<div><dt>Fatura e autorização da decisão</dt><dd>{review.input.operation.input.invoiceId} · {review.input.operation.input.approvalReference}{"consentReference" in review.input.operation.input?" · "+(review.input.operation.input.consentReference??"Revisão de estorno"):""}</dd></div>:null}</>:null}</dl>
  <form className={styles.reviewForm} onSubmit={confirm}><label>Senha FM para agendamento<input type="password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} disabled={locked||busy}/></label>
  <button type="submit" className="button" disabled={locked||busy||!password.trim()}>{uncertain?"Repetir mesmo agendamento":"Confirmar agendamento"}</button>
  {!uncertain?<button type="button" className="button" disabled={locked||busy} onClick={()=>{setReview(null);setPassword("");}}>Voltar</button>:null}</form></>:
- <form className={styles.reviewForm} onSubmit={open}><label>Operação comercial agendada<select value={selected} onChange={e=>{setSelected(e.target.value);setConsent("");}} disabled={locked||busy} required><option value="">Selecione</option>{candidates.map(c=><option key={c.key} value={c.key}>{c.label}</option>)}</select></label>
+ <form className={styles.reviewForm} onSubmit={open}><label>Operação comercial agendada<select value={selected} onChange={e=>{setSelected(e.target.value);setConsent("");setRecoverExpired(false);}} disabled={locked||busy} required><option value="">Selecione</option>{candidates.map(c=><option key={c.key} value={c.key}>{c.label}</option>)}</select></label>
  <label>Início do agendamento (UTC)<input type="datetime-local" value={start} onChange={e=>setStart(e.target.value)} required disabled={locked||busy}/></label>
  <label>Fim do agendamento (UTC)<input type="datetime-local" value={end} onChange={e=>setEnd(e.target.value)} required disabled={locked||busy}/></label>
  <label>Referência de aprovação do agendamento<input value={approval} onChange={e=>setApproval(e.target.value)} maxLength={255} required disabled={locked||busy}/></label>
  {candidate?.consent?<label>Consentimento do agendamento<input value={consent} onChange={e=>setConsent(e.target.value)} maxLength={255} required disabled={locked||busy}/></label>:null}
+ {view.capabilities.recoveryEnabled&&candidate&&!candidate.key.startsWith("renew:")?<label><input type="checkbox" checked={recoverExpired} onChange={e=>setRecoverExpired(e.target.checked)} disabled={locked||busy}/>Autorizar uma recuperação automática de comando expirado, na mesma fatura e janela</label>:null}
  <button type="submit" className="button" disabled={locked||busy||!candidate||!!active||!refOk(approval)||candidate.consent&&!refOk(consent)}>Revisar agendamento comercial</button>
  {active?<p role="status">Já há agendamento ativo para esta licença.</p>:null}</form>}
  {message?<p role={uncertain?"alert":"status"}>{message}</p>:null}
