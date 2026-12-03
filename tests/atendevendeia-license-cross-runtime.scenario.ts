@@ -499,10 +499,12 @@ describe('C04 actual Command sender ↔ Atende HTTPS + PostgreSQL + Firestore',(
  it('C06 worker recovers expired authorized refund command through signed fence and admits only one replacement',async()=>{
   const f=await fixture();await pool.query("UPDATE fmcc_billing_invoice SET period_end=$2 WHERE id=$1",[f.invoiceId,f.end]);
   const initial=await queued(f);await service().dispatch(context,proof(),productId,initial.commandId);
+  const licenseId=initial.request.license_id;
   let current=new Date(),loseApply=true,loseFence=true,applies=0,fences=0;
   const auth=()=>({userId:context.userId,verifiedAt:current});
   const svc=new AtendeNativeLicenseService(repository,paymentClient,new AtendeLicenseTransport({fetcher:async(input,init)=>{
-    const path=String(input),apply=path.endsWith('/apply'),fence=path.endsWith('/fence');
+    const path=String(input),body=JSON.parse(String(init?.body)),target=body.license_id===licenseId;
+    const apply=target&&path.endsWith('/apply'),fence=target&&path.endsWith('/fence');
     if(apply){applies++;if(loseApply){loseApply=false;throw Error('synthetic apply lost before receiver');}}
     if(fence)fences++;
     const response=await buffered(await fetch(input,init));
@@ -510,7 +512,7 @@ describe('C04 actual Command sender ↔ Atende HTTPS + PostgreSQL + Firestore',(
     return response;
   }}),()=>current,{...env,FMCC_ATENDEVENDEIA_RESTORATION_ENABLED:'true',FMCC_ATENDEVENDEIA_LIFECYCLE_JOBS_ENABLED:'true',
     FMCC_ATENDEVENDEIA_LIFECYCLE_RECOVERY_ENABLED:'true',FMCC_ATENDEVENDEIA_LICENSE_RECONCILIATION_ENABLED:'true'});
-  const licenseId=initial.request.license_id,policy=await svc.publishRestorationPolicy(context,auth(),productId,{action:'REFUND_REVOKE',licenseId,policyId:'automatic_refund',expectedVersion:0,enabled:true,approvalReference:'fixture:policy'});
+  const policy=await svc.publishRestorationPolicy(context,auth(),productId,{action:'REFUND_REVOKE',licenseId,policyId:'automatic_refund',expectedVersion:0,enabled:true,approvalReference:'fixture:policy'});
   await control('authorize_refund_revocation',{tenantId:f.localTenantId,policyId:policy.policy_id,policyVersion:policy.version});
   const input={operationId:randomUUID(),licenseId,runAt:current.toISOString(),expiresAt:new Date(current.getTime()+86400000).toISOString(),approvalReference:'fixture:recovery',recoverExpired:true,
     operation:{kind:'RESTORATION',input:{action:'REFUND_REVOKE',operationId:randomUUID(),licenseId,invoiceId:f.invoiceId,expectedRevision:1,policyId:policy.policy_id,policyVersion:policy.version,approvalReference:'fixture:refund',consentReference:null}}};
