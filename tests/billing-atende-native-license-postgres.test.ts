@@ -134,7 +134,19 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
     const auth=()=>({userId:context.userId,verifiedAt:current});
     const migratedSvc=new AtendeNativeLicenseService(repository,{read:async(_account,expected)=>{
       calls++;expect(expected).toMatchObject({invoiceId:a.invoiceId,amountMinor:29990,paymentId,providerCustomerRef:f.payer});return "settled_verified";
-    }},{exchange:async(_kind,_source,body,check)=>{await check();const answer=result(body);if(answer.receipt)answer.receipt.applied_at=current.toISOString();await check(true);return answer;}},()=>current,
+    }},{exchange:async(kind,_source,body,check)=>{
+      await check();const answer=result(body);
+      if(answer.receipt){
+        if(kind==="receipt"){
+          const persisted=(await outbox(answer.receipt.command_id)).receipt;
+          answer.receipt=persisted;
+          const b=(await pool.query("SELECT last_revision,projection_sha256 FROM fmcc_atende_native_license_binding WHERE id=$1",[persisted.license_id])).rows[0];
+          answer.current={revision:b.last_revision,projection_sha256:b.projection_sha256,integrity:"CONSISTENT"};
+          answer.outcome="ALREADY_APPLIED";
+        }else answer.receipt.applied_at=current.toISOString();
+      }
+      await check(true);return answer;
+    }},()=>current,
       {...env,FMCC_ATENDEVENDEIA_MIGRATION_ENABLED:"true"});
     const q=await migratedSvc.verifyMigration(context,auth(),productId,a.decisionId);
     expect(q.state).toBe("pending");expect(q.commandId).not.toBeNull();
