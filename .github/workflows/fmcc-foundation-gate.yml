@@ -125,3 +125,5 @@ jobs:
         run: docker build --tag fmcc-render-smoke:${{ github.sha }} .
       - name: Runtime dependency audit
         run: bash scripts/runtime-dependency-audit.sh
+      - name: Full dependency advisory audit (including development)
+        run: npm audit --include=dev --include=optional --audit-level=moderate --json --fetch-retries=2 --fetch-timeout=45000
