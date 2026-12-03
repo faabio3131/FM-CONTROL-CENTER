@@ -41,6 +41,7 @@ export class AtendeC06RefundSimulator {
     const p=match?this.payments.get(match[1]):undefined;
     if(!p)return new Response("{}",{status:404});
     return new Response(JSON.stringify({id:p.id,customer:p.customer,externalReference:p.invoiceId,
-      value:p.amountMinor/100,billingType:"PIX",deleted:false,status:p.status}),{status:200,headers:{"content-type":"application/json"}});
+      value:p.amountMinor/100,billingType:"PIX",deleted:false,status:p.status,
+      refunds:p.status==="REFUNDED"?[{status:"DONE",value:p.amountMinor/100,id:this.refundByPayment.get(p.id)}]:[]}),{status:200,headers:{"content-type":"application/json"}});
   };
 }
