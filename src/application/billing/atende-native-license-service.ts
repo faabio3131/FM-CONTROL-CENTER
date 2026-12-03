@@ -8,6 +8,7 @@ import type { PostgresAtendeLicenseRepository } from "@/infrastructure/billing/p
 import type { AtendePaymentReadbackPort } from "@/domain/billing/atende-payment-readback";
 import { parseAtendeSuspendPolicy, parseAtendeSuspendDue, parseAtendeSuspension, parseAtendeRetireSuspension } from "@/domain/billing/atende-native-suspension";
 import { parseAtendeMigration,parseAtendeMigrationPolicy,parseAtendeMigrationRetire,parseAtendeMigrationReplace } from "@/domain/billing/atende-native-migration";
+import { parseLifecycleJob,parseLifecycleJobCancel } from "@/domain/billing/atende-native-lifecycle-job";
 import { parseRestoration,parseRestorationPolicy,parseRestorationRetire } from "@/domain/billing/atende-native-restoration";
 import { parseAtendeCancellation, parseAtendeCancellationPolicy } from "@/domain/billing/atende-native-lifecycle";
 import { COMMAND_LICENSE_TRANSITION_SCHEMA, type CommandLicenseKind } from "@/domain/integration/atendevendeia-license-contract";
@@ -31,6 +32,7 @@ export class AtendeNativeLicenseService {
         suspensionEnabled: this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED === "true",
         migrationEnabled: this.env.FMCC_ATENDEVENDEIA_MIGRATION_ENABLED === "true",
         restorationEnabled: this.env.FMCC_ATENDEVENDEIA_RESTORATION_ENABLED === "true",
+        jobsEnabled: this.env.FMCC_ATENDEVENDEIA_LIFECYCLE_JOBS_ENABLED === "true",
         maxApplyAttempts: ATENDE_LICENSE_MAX_APPLY_ATTEMPTS, maxReceiptAttempts: ATENDE_LICENSE_MAX_RECEIPT_ATTEMPTS } };
   }
   async publishMigrationPolicy(context:TenantContext,proof:StepUpProof,productId:string,input:unknown){
@@ -55,6 +57,10 @@ export class AtendeNativeLicenseService {
   }
   async verifyMigration(context:TenantContext,proof:StepUpProof,productId:string,decisionId:string){
     this.authority(context,productId,proof);nativeUuid(decisionId);
+    return this.verifyMigrationApproved(context,productId,decisionId,async()=>this.authority(context,productId,proof));
+  }
+  private async verifyMigrationApproved(context:TenantContext,productId:string,decisionId:string,authority:()=>Promise<void>){
+    await authority();
     if(this.env.FMCC_ATENDEVENDEIA_MIGRATION_ENABLED!=="true")deny("migration_disabled",503);
     if(this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED!=="true")deny("payment_readback_disabled",503);
     const admission=await this.repository.claimMigration(context,productId,decisionId,this.clock());
@@ -66,7 +72,7 @@ export class AtendeNativeLicenseService {
       providerCustomerRef:c.provider_customer_ref,amountMinor:Number(c.invoice_amount),currency:c.currency}),
       new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error("readback_deadline")),10000);})]);}
     catch{outcome="needs_attention";}finally{if(timer)clearTimeout(timer);}
-    try{this.authority(context,productId,proof);}catch{outcome="needs_attention";}
+    try{await authority();}catch{outcome="needs_attention";}
     if(this.env.FMCC_ATENDEVENDEIA_MIGRATION_ENABLED!=="true"||this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED!=="true")outcome="needs_attention";
     return this.repository.completeMigration(context,claim,outcome,this.clock());
   }
@@ -82,7 +88,11 @@ export class AtendeNativeLicenseService {
     return this.repository.retireUnsentRestoration(context,productId,parseRestorationRetire(value),this.clock());
   }
   async requestRestoration(context:TenantContext,proof:StepUpProof,productId:string,value:unknown){
-    this.authority(context,productId,proof);const input=parseRestoration(value);
+    this.authority(context,productId,proof);
+    return this.requestRestorationApproved(context,productId,value,async()=>this.authority(context,productId,proof));
+  }
+  private async requestRestorationApproved(context:TenantContext,productId:string,value:unknown,authority:()=>Promise<void>){
+    await authority();const input=parseRestoration(value);
     if(this.env.FMCC_ATENDEVENDEIA_RESTORATION_ENABLED!=="true")deny("restoration_disabled",503);
     if(this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED!=="true")deny("payment_readback_disabled",503);
     const admission=await this.repository.claimRestoration(context,productId,input,this.clock());
@@ -94,9 +104,18 @@ export class AtendeNativeLicenseService {
       providerCustomerRef:c.provider_customer_ref,amountMinor:Number(c.invoice_amount),currency:c.currency}),
       new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error("readback_deadline")),10000);})]);}
     catch{outcome="needs_attention";}finally{if(timer)clearTimeout(timer);}
-    try{this.authority(context,productId,proof);}catch{outcome="needs_attention";}
+    try{await authority();}catch{outcome="needs_attention";}
     if(this.env.FMCC_ATENDEVENDEIA_RESTORATION_ENABLED!=="true"||this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED!=="true")outcome="needs_attention";
     return this.repository.completeRestoration(context,claim,outcome,this.clock());
+  }
+  async scheduleLifecycleJob(context:TenantContext,proof:StepUpProof,productId:string,value:unknown){
+    this.authority(context,productId,proof);
+    if(this.env.FMCC_ATENDEVENDEIA_LIFECYCLE_JOBS_ENABLED!=="true")deny("lifecycle_jobs_disabled",503);
+    return this.repository.scheduleLifecycleJob(context,productId,parseLifecycleJob(value),this.clock());
+  }
+  async cancelLifecycleJob(context:TenantContext,proof:StepUpProof,productId:string,value:unknown){
+    this.authority(context,productId,proof);
+    return this.repository.cancelLifecycleJob(context,productId,parseLifecycleJobCancel(value),this.clock());
   }
   async publishMapping(context: TenantContext, proof: StepUpProof, productId: string, input: unknown) {
     this.authority(context, productId, proof);
@@ -123,6 +142,10 @@ export class AtendeNativeLicenseService {
   }
   async requestSuspension(context:TenantContext,proof:StepUpProof,productId:string,input:unknown) {
     this.authority(context,productId,proof);
+    return this.requestSuspensionApproved(context,productId,input,async()=>this.authority(context,productId,proof));
+  }
+  private async requestSuspensionApproved(context:TenantContext,productId:string,input:unknown,authority:()=>Promise<void>){
+    await authority();
     if(this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED!=="true")deny("suspension_disabled",503);
     if(this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED!=="true")deny("payment_readback_disabled",503);
     const admission=await this.repository.claimSuspension(context,productId,parseAtendeSuspension(input),this.clock());
@@ -135,7 +158,7 @@ export class AtendeNativeLicenseService {
         invoiceId:c.invoice_id,providerCustomerRef:c.provider_customer_ref,amountMinor:Number(c.invoice_amount),currency:c.currency,dueDate:claim.dueDate}),
         new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error("readback_deadline")),10000);})]);
     }catch{outcome="needs_attention";}finally{if(timer)clearTimeout(timer);}
-    try{this.authority(context,productId,proof);}catch{outcome="needs_attention";}
+    try{await authority();}catch{outcome="needs_attention";}
     if(this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED!=="true"||this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED!=="true")outcome="needs_attention";
     return this.repository.completeSuspension(context,claim,outcome,this.clock());
   }
@@ -151,6 +174,10 @@ export class AtendeNativeLicenseService {
   }
   async verifyAndQueue(context: TenantContext, proof: StepUpProof, productId: string, decisionId: string) {
     this.authority(context, productId, proof); nativeUuid(decisionId);
+    return this.verifyGrantApproved(context,productId,decisionId,async()=>this.authority(context,productId,proof));
+  }
+  private async verifyGrantApproved(context:TenantContext,productId:string,decisionId:string,authority:()=>Promise<void>){
+    await authority();
     if (this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED !== "true") deny("payment_readback_disabled", 503);
     const claim = await this.repository.claimProof(context, productId, decisionId, this.clock());
     const c = claim.canonical; let outcome = "needs_attention";
@@ -162,6 +189,7 @@ export class AtendeNativeLicenseService {
         providerCustomerRef: c.provider_customer_ref, amountMinor: Number(c.invoice_amount), currency: c.currency }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("readback_deadline")), 10_000); })]);
     } catch { outcome = "needs_attention"; } finally { if (timer) clearTimeout(timer); }
+    try{await authority();}catch{outcome="needs_attention";}
     if (this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED !== "true") outcome = "needs_attention";
     return this.repository.completeProof(context, claim, outcome, this.clock());
   }
@@ -232,6 +260,33 @@ export class AtendeNativeLicenseService {
     if (!tenantId) deny("worker_unconfigured", 503);
     const context: TenantContext = { tenantId, userId: "system-atende-license-worker", role: "owner", correlationId: randomUUID() };
     await this.repository.workerStarted(context);
+    const jobs:{jobId:string;state:string;commandId:string|null}[]=[];
+    if(this.env.FMCC_ATENDEVENDEIA_LIFECYCLE_JOBS_ENABLED==="true"&&this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED==="true"){
+      // A bounded batch is authorized by persisted exact intent, never by a synthetic user password.
+      for(let n=0;n<3;n++){
+        if(this.env.FMCC_ATENDEVENDEIA_LIFECYCLE_JOBS_ENABLED!=="true"||this.env.FMCC_ATENDEVENDEIA_LICENSE_WORKER_ENABLED!=="true")break;
+        const job=await this.repository.claimLifecycleJob(context,this.clock());if(!job)break;
+        let error:string|null=null;
+        try{
+          const authority=async()=>{
+            if(this.env.FMCC_ATENDEVENDEIA_LIFECYCLE_JOBS_ENABLED!=="true"||this.env.FMCC_ATENDEVENDEIA_LICENSE_WORKER_ENABLED!=="true"||
+              this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED!=="true"||this.env.FMCC_ATENDEVENDEIA_LICENSE_ENABLED!=="true")deny("lifecycle_jobs_disabled",503);
+            if(await this.repository.revalidateLifecycleJob(context,job,this.clock()))deny("lifecycle_job_command_exists");
+          };
+          const existing=await this.repository.revalidateLifecycleJob(context,job,this.clock());
+          if(!existing){
+            const op=job.input.operation;
+            const result=op.kind==="RENEW_PROOF"?await this.verifyGrantApproved(context,job.product_id,op.decisionId,authority):
+              op.kind==="MIGRATION_PROOF"?await this.verifyMigrationApproved(context,job.product_id,op.decisionId,authority):
+              op.kind==="SUSPEND"?await this.requestSuspensionApproved(context,job.product_id,op.input,authority):
+              op.kind==="RESTORATION"?await this.requestRestorationApproved(context,job.product_id,op.input,authority):deny("lifecycle_job_invalid");
+            if(!result.commandId)error="financial_evidence_pending";
+          }
+        }catch(e){error=e instanceof AtendeLicenseDenied?e.code:"lifecycle_job_unavailable";}
+        try{jobs.push(await this.repository.finishLifecycleJob(context,job,this.clock(),error));}
+        catch{jobs.push({jobId:job.id,state:"unknown",commandId:null});}
+      }
+    }
     const results: { commandId: string; state: string }[] = [];
     for (const item of await this.repository.pending(tenantId,10,this.clock(),this.env.FMCC_ATENDEVENDEIA_CANCELLATION_ENABLED==="true",this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED==="true",this.env.FMCC_ATENDEVENDEIA_MIGRATION_ENABLED==="true",this.env.FMCC_ATENDEVENDEIA_RESTORATION_ENABLED==="true")) {
       try { results.push(await this.deliver(context, item.productId, item.id, "apply")); }
@@ -255,6 +310,6 @@ export class AtendeNativeLicenseService {
         }
       }
     }
-    return { processed: results.length, results };
+    return { processed: results.length, results, ...(jobs.length?{jobs}:{}) };
   }
 }

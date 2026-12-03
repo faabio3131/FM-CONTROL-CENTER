@@ -165,3 +165,20 @@ export const atendeNativeRestorationPolicies=pgTable("fmcc_atende_native_restora
  check("fmcc_atende_restore_policy_action_ck",sql`${t.action} IN ('REACTIVATE','REFUND_REVOKE')`),
  check("fmcc_atende_restore_policy_version_ck",sql`${t.version}>0`),
 ]);
+
+export const atendeNativeLifecycleJobs=pgTable("fmcc_atende_native_lifecycle_job",{
+ id:uuid("id").primaryKey(),tenantId:text("tenant_id").notNull(),productId:uuid("product_id").notNull(),licenseId:uuid("license_id").notNull(),
+ actorId:text("actor_id").notNull(),input:jsonb("input").notNull(),inputSha256:text("input_sha256").notNull(),
+ runAt:timestamp("run_at",{withTimezone:true}).notNull(),expiresAt:timestamp("expires_at",{withTimezone:true}).notNull(),
+ nextAt:timestamp("next_at",{withTimezone:true}).notNull(),state:text("state").notNull().default("pending"),attempts:integer("attempts").notNull().default(0),
+ claimToken:uuid("claim_token"),leaseUntil:timestamp("lease_until",{withTimezone:true}),commandId:uuid("command_id"),lastError:text("last_error"),
+ createdAt:timestamp("created_at",{withTimezone:true}).defaultNow().notNull(),
+},t=>[
+ foreignKey({name:"fmcc_atende_job_binding_fk",columns:[t.tenantId,t.productId,t.licenseId],
+ foreignColumns:[atendeNativeLicenseBindings.tenantId,atendeNativeLicenseBindings.productId,atendeNativeLicenseBindings.id]}),
+ uniqueIndex("fmcc_atende_job_active_license_uq").on(t.tenantId,t.productId,t.licenseId).where(sql`${t.state} IN ('pending','processing')`),
+ index("fmcc_atende_job_due_idx").on(t.tenantId,t.state,t.nextAt),
+ check("fmcc_atende_job_state_ck",sql`${t.state} IN ('pending','processing','admitted','needs_attention','cancelled') AND ${t.attempts} BETWEEN 0 AND 12`),
+ check("fmcc_atende_job_window_ck",sql`${t.runAt}<${t.expiresAt} AND ${t.nextAt}>=${t.runAt} AND ${t.inputSha256} ~ '^[a-f0-9]{64}$'`),
+ check("fmcc_atende_job_claim_ck",sql`(${t.state}='processing')=(${t.claimToken} IS NOT NULL AND ${t.leaseUntil} IS NOT NULL) AND (${t.state}='admitted')=(${t.commandId} IS NOT NULL)`),
+]);

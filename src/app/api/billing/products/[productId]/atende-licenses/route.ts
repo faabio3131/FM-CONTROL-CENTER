@@ -50,7 +50,7 @@ export async function POST(request: Request, { params }: Context) {
     const productId = (await params).productId; nativeUuid(productId);
     const body = await boundedBody(request);
     const action = body.action;
-    const field = action === "publish_mapping" || action === "prepare" || action === "publish_cancellation_policy" || action === "schedule_cancellation" || action === "publish_suspend_policy" || action === "publish_suspend_due" || action === "request_suspension" || action === "retire_suspension" || action === "publish_migration_policy" || action === "prepare_migration" || action === "retire_migration" || action === "replace_migration" || action === "publish_restoration_policy" || action === "request_restoration" || action === "retire_restoration" ? "input" :
+    const field = action === "publish_mapping" || action === "prepare" || action === "publish_cancellation_policy" || action === "schedule_cancellation" || action === "publish_suspend_policy" || action === "publish_suspend_due" || action === "request_suspension" || action === "retire_suspension" || action === "publish_migration_policy" || action === "prepare_migration" || action === "retire_migration" || action === "replace_migration" || action === "publish_restoration_policy" || action === "request_restoration" || action === "retire_restoration" || action === "schedule_lifecycle_job" || action === "cancel_lifecycle_job" ? "input" :
       action === "verify_and_queue" || action === "verify_migration" ? "decisionId" : action === "dispatch" || action === "reconcile" || action === "retry_exact" || action === "fence_suspension" || action === "fence_migration" || action === "fence_restoration" ? "commandId" : null;
     if (!field || !licenseExact(body, ["action", "password", field]) || typeof body.password !== "string" || body.password.length > 128)
       deny("payload_invalid", 400);
@@ -74,6 +74,8 @@ export async function POST(request: Request, { params }: Context) {
       action === "request_restoration" ? await service.requestRestoration(context,proof,productId,body.input) :
       action === "retire_restoration" ? await service.retireRestoration(context,proof,productId,body.input) :
       action === "fence_restoration" ? await service.fenceRestoration(context,proof,productId,body.commandId as string) :
+      action === "schedule_lifecycle_job" ? await service.scheduleLifecycleJob(context,proof,productId,body.input) :
+      action === "cancel_lifecycle_job" ? await service.cancelLifecycleJob(context,proof,productId,body.input) :
       action === "verify_and_queue" ? await service.verifyAndQueue(context, proof, productId, body.decisionId as string) :
       action === "dispatch" ? await service.dispatch(context, proof, productId, body.commandId as string) :
       action === "fence_suspension" ? await service.fenceSuspension(context,proof,productId,body.commandId as string) :

@@ -81,7 +81,7 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
   });
   afterAll(async () => {
     try {
-      for (const table of ["fmcc_audit_event", "fmcc_atende_native_license_outbox", "fmcc_atende_native_license_decision", "fmcc_atende_native_lifecycle_policy", "fmcc_atende_native_suspend_policy", "fmcc_atende_native_suspend_due", "fmcc_atende_native_migration_policy", "fmcc_atende_native_restoration_policy", "fmcc_atende_native_license_binding", "fmcc_atende_native_license_mapping",
+      for (const table of ["fmcc_audit_event", "fmcc_atende_native_license_outbox", "fmcc_atende_native_license_decision", "fmcc_atende_native_lifecycle_policy", "fmcc_atende_native_suspend_policy", "fmcc_atende_native_suspend_due", "fmcc_atende_native_migration_policy", "fmcc_atende_native_restoration_policy", "fmcc_atende_native_lifecycle_job", "fmcc_atende_native_license_binding", "fmcc_atende_native_license_mapping",
         "fmcc_billing_audit_event", "fmcc_billing_command_request", "fmcc_billing_provider_payment", "fmcc_billing_invoice", "fmcc_billing_subscription", "fmcc_billing_customer_binding",
         "fmcc_billing_customer", "fmcc_billing_product_plan", "fmcc_billing_product_route", "fmcc_billing_gateway_account", "fmcc_source_definition", "fmcc_product_definition"])
         await pool.query(`DELETE FROM ${table} WHERE tenant_id IN ($1,$2)`, [tenant, foreignTenant]);
