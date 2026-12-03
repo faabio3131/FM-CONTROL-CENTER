@@ -1512,9 +1512,25 @@ export class PostgresAtendeLicenseRepository {
         LEFT JOIN fmcc_billing_provider_payment pay ON pay.tenant_id=i.tenant_id AND pay.invoice_id=i.id
         WHERE d.tenant_id=$1 AND d.product_id=$2 AND d.operation_kind='MIGRATE_PLAN' ORDER BY d.created_at DESC,d.id DESC LIMIT 101`,
         [context.tenantId,productId])).rows;
+      const restorationBindings=(await client.query(`SELECT b.id,b.local_tenant_id,b.last_revision,b.lifecycle_status,b.period_end,b.review_required,
+        a.action,p.policy_id,p.version,p.enabled,o.invoice_id,i.status invoice_status,pay.status payment_status,i.period_end invoice_period_end,
+        i.amount_minor::text amount_minor
+        FROM fmcc_atende_native_license_binding b CROSS JOIN (VALUES ('REACTIVATE'),('REFUND_REVOKE')) a(action)
+        LEFT JOIN LATERAL (SELECT policy_id,version,enabled FROM fmcc_atende_native_restoration_policy
+          WHERE tenant_id=b.tenant_id AND product_id=b.product_id AND license_id=b.id AND action=a.action ORDER BY version DESC LIMIT 1) p ON true
+        LEFT JOIN fmcc_atende_native_license_outbox o ON o.tenant_id=b.tenant_id AND o.product_id=b.product_id AND o.license_id=b.id
+          AND o.revision=b.last_revision AND o.state='delivered' AND o.review_required IS NULL AND o.receipt->>'projection_sha256'=b.projection_sha256
+          AND (a.action='REACTIVATE' AND o.operation_kind='SUSPEND' OR a.action='REFUND_REVOKE' AND o.operation_kind IN ('GRANT','MIGRATE_PLAN','REACTIVATE'))
+        LEFT JOIN fmcc_billing_invoice i ON i.tenant_id=b.tenant_id AND i.product_id=b.product_id AND i.subscription_id=b.subscription_id AND i.id=o.invoice_id
+        LEFT JOIN fmcc_billing_provider_payment pay ON pay.tenant_id=i.tenant_id AND pay.invoice_id=i.id
+        WHERE b.tenant_id=$1 AND b.product_id=$2 AND b.last_revision>0 ORDER BY b.created_at DESC,b.id DESC,a.action LIMIT 101`,[context.tenantId,productId])).rows;
+      const restorationDecisions=(await client.query(`SELECT id,command_id,license_id,invoice_id,operation_kind action,proof_state,proof_outcome,
+        terms->'input' input,created_at FROM fmcc_atende_native_license_decision WHERE tenant_id=$1 AND product_id=$2
+        AND operation_kind IN ('REACTIVATE','REFUND_REVOKE') ORDER BY created_at DESC,id DESC LIMIT 101`,[context.tenantId,productId])).rows;
       const asOf = new Date(valid.rows[0].as_of).toISOString();
       await client.query("COMMIT");
       return { asOf, deliveryTotals, mappings: mappings.slice(0, 100), decisions: decisions.slice(0, 100), commands: commands.slice(0, 100), options,
+        restoration:{bindings:restorationBindings.slice(0,100),decisions:restorationDecisions.slice(0,100),truncated:restorationBindings.length>100||restorationDecisions.length>100},
         migration:{bindings:migrationBindings.slice(0,100),decisions:migrationDecisions.slice(0,100),truncated:migrationBindings.length>100||migrationDecisions.length>100},
         suspension:{bindings:suspendBindings.slice(0,100),due:suspendDue.slice(0,100),decisions:suspendDecisions.slice(0,100),truncated:suspendBindings.length>100||suspendDue.length>100||suspendDecisions.length>100},
         lifecycle: {bindings:lifecycleBindings.slice(0,100),cancellations:cancellations.slice(0,100),truncated:lifecycleBindings.length>100||cancellations.length>100},

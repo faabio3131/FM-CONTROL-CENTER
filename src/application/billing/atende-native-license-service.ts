@@ -30,6 +30,7 @@ export class AtendeNativeLicenseService {
         cancellationEnabled: this.env.FMCC_ATENDEVENDEIA_CANCELLATION_ENABLED === "true",
         suspensionEnabled: this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED === "true",
         migrationEnabled: this.env.FMCC_ATENDEVENDEIA_MIGRATION_ENABLED === "true",
+        restorationEnabled: this.env.FMCC_ATENDEVENDEIA_RESTORATION_ENABLED === "true",
         maxApplyAttempts: ATENDE_LICENSE_MAX_APPLY_ATTEMPTS, maxReceiptAttempts: ATENDE_LICENSE_MAX_RECEIPT_ATTEMPTS } };
   }
   async publishMigrationPolicy(context:TenantContext,proof:StepUpProof,productId:string,input:unknown){
