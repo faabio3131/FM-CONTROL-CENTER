@@ -89,7 +89,7 @@ export interface LifecycleJobRow {
  run_at:Date;expires_at:Date;next_at:Date;state:string;attempts:number;claim_token:string|null;lease_until:Date|null;command_id:string|null;last_error:string|null;
 }
 export interface AtendeProofClaim {
-  claim: string; decision: GrantDecisionRow; canonical: AtendeCanonical; snapshotHash: string;
+  claim: string; decision: GrantDecisionRow; canonical: AtendeCanonical; snapshotHash: string; renewalRecoveryJobId?:string;
 }
 export interface AtendeDeliveryClaim {
   outbox: AtendeOutboxRow; apply: CommandLicenseMutationRequest; source: NativeLicenseSource;
@@ -1039,11 +1039,12 @@ export class PostgresAtendeLicenseRepository {
       await this.audit(tx, context, "terms_approved", row.id); return row;
     });
   }
-  async claimProof(context: TenantContext, productId: string, decisionId: string, now: Date): Promise<AtendeProofClaim> {
+  async claimProof(context: TenantContext, productId: string, decisionId: string, now: Date,renewalRecoveryJobId?:string): Promise<AtendeProofClaim> {
     return this.tx(async tx => {
       await this.lock(tx, context.tenantId, productId);
       const d = await this.decision(tx, context.tenantId, productId, decisionId);
       if (d.operation_kind !== "GRANT") deny("financial_proof_not_applicable");
+      if(renewalRecoveryJobId)await this.assertRenewalRecovery(tx,context,productId,renewalRecoveryJobId,d,now,false);
       if (d.proof_state === "checking" && d.proof_claimed_at && now.getTime() - d.proof_claimed_at.getTime() < ATENDE_LICENSE_LEASE_MS) deny("proof_in_progress");
       const inFlight = await tx.query("SELECT 1 FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND id=$2 AND state='processing' AND lease_until>$3", [context.tenantId, d.command_id, now]);
       if (inFlight.rowCount) deny("delivery_in_progress");
@@ -1056,7 +1057,8 @@ export class PostgresAtendeLicenseRepository {
       await tx.query("UPDATE fmcc_atende_native_license_decision SET proof_state='checking',proof_outcome=NULL,verified_at=NULL,proof_claim=$4,proof_claimed_at=$5,canonical_snapshot_hash=$6 WHERE tenant_id=$1 AND product_id=$2 AND id=$3",
         [context.tenantId, productId, decisionId, claim, now, snapshotHash]);
       await this.audit(tx, context, "settlement_readback_started", decisionId);
-      return { claim, decision: d, canonical: c, snapshotHash };
+      if(renewalRecoveryJobId)await this.renewalRecoveryAudit(tx,context,productId,renewalRecoveryJobId,d.command_id,"started",now);
+      return { claim, decision: d, canonical: c, snapshotHash,...(renewalRecoveryJobId?{renewalRecoveryJobId}:{}) };
     });
   }
   async completeProof(context: TenantContext, claim: AtendeProofClaim, outcome: string, now: Date,job?:LifecycleJobRow): Promise<{ decisionId: string; commandId: string | null; state: string }> {
@@ -1065,6 +1067,7 @@ export class PostgresAtendeLicenseRepository {
       if(job)await this.assertJobCompletion(tx,context,job,claim.decision.id,claim.decision.operation_id,claim.decision.license_id,claim.decision.product_id,now);
       const d = await this.decision(tx, context.tenantId, decision.product_id, decision.id);
       if (d.operation_kind !== "GRANT") deny("financial_proof_not_applicable");
+      if(claim.renewalRecoveryJobId)await this.assertRenewalRecovery(tx,context,d.product_id,claim.renewalRecoveryJobId,d,now,true);
       if (d.proof_claim !== claim.claim || d.proof_state !== "checking" || !d.proof_claimed_at ||
         now.getTime() - d.proof_claimed_at.getTime() >= ATENDE_LICENSE_LEASE_MS) deny("proof_claim_lost");
       let current: AtendeCanonical | null = null;
@@ -1121,6 +1124,7 @@ export class PostgresAtendeLicenseRepository {
       }
       await this.audit(tx, context, "settlement_verified", d.id);
       await this.evidenceAudit(tx, context, claim, "settled_verified", now);
+      if(claim.renewalRecoveryJobId)await this.renewalRecoveryAudit(tx,context,d.product_id,claim.renewalRecoveryJobId,d.command_id,"completed",now);
       return { decisionId: d.id, commandId: d.command_id, state: reopened ? "pending" : existing?.state ?? "pending" };
     });
   }
@@ -1431,6 +1435,59 @@ export class PostgresAtendeLicenseRepository {
       ORDER BY next_receipt_at NULLS FIRST,created_at,id LIMIT $4`,
       [tenant, now, ATENDE_LICENSE_MAX_RECEIPT_ATTEMPTS, limit]);
     return rows.rows;
+  }
+  /** Renewal uses the original grant, not a replacement. Only a never-attempted
+   * command with explicitly opted-in approval is eligible; ambiguous I/O stays
+   * in the existing receipt/manual exact-retry path. */
+  async renewalRecoveryPending(tenant:string,now:Date,limit=3){
+    if(!Number.isFinite(now.getTime())||!Number.isSafeInteger(limit)||limit<1||limit>3)deny("lifecycle_job_invalid");
+    return (await this.pool.query<{jobId:string;productId:string;commandId:string;decisionId:string}>(`
+      SELECT j.id AS "jobId",j.product_id AS "productId",o.id AS "commandId",d.id AS "decisionId"
+      FROM fmcc_atende_native_lifecycle_job j
+      JOIN fmcc_atende_native_license_outbox o ON o.tenant_id=j.tenant_id AND o.product_id=j.product_id AND o.license_id=j.license_id AND o.id=j.command_id
+      JOIN fmcc_atende_native_license_decision d ON d.tenant_id=o.tenant_id AND d.product_id=o.product_id AND d.id=o.decision_id
+      LEFT JOIN LATERAL (SELECT count(*)::int n,max(occurred_at) last_attempt FROM fmcc_audit_event
+        WHERE tenant_id=j.tenant_id AND resource_id=j.id::text AND action='atende.license.renewal_recovery_started') attempt ON true
+      WHERE j.tenant_id=$1 AND j.state='admitted' AND j.input->'recoverExpired'='true'::jsonb AND j.run_at<=$2 AND j.expires_at>$2
+        AND j.input#>>'{operation,kind}'='RENEW_PROOF' AND j.input#>>'{operation,decisionId}'=d.id::text
+        AND o.operation_kind='GRANT' AND d.operation_kind='GRANT' AND d.terms->>'lifecycleOperation'='RENEW'
+        AND o.state IN ('pending','blocked') AND o.attempts=0 AND o.receipt IS NULL AND o.claim_token IS NULL AND o.lease_until IS NULL
+        AND d.proof_revision>0 AND ((d.proof_state='verified' AND d.verified_at<$2::timestamptz-interval '5 minutes')
+          OR (attempt.n>0 AND (d.proof_state='needs_attention' OR (d.proof_state='checking' AND d.proof_claimed_at<=$2::timestamptz-interval '45 seconds'))))
+        AND attempt.n<12 AND (attempt.last_attempt IS NULL OR attempt.last_attempt<=$2::timestamptz-interval '15 minutes')
+        AND NOT EXISTS(SELECT 1 FROM fmcc_audit_event a WHERE a.tenant_id=j.tenant_id AND a.resource_id=j.id::text
+          AND a.action IN ('atende.license.lifecycle_recovery_disabled','atende.license.renewal_recovery_completed'))
+      ORDER BY j.created_at,j.id LIMIT $3`,[tenant,now,limit])).rows;
+  }
+  private async renewalRecoveryAudit(tx:PoolClient,context:TenantContext,productId:string,jobId:string,commandId:string,stage:"started"|"completed",now:Date){
+    await tx.query(`INSERT INTO fmcc_audit_event(id,tenant_id,actor_id,actor_type,action,resource_type,resource_id,result,correlation_id,metadata,occurred_at)
+      VALUES($1,$2,$3,'user',$4,'atende_license_job',$5,'success',$6,$7,$8)`,
+      [randomUUID(),context.tenantId,context.userId,"atende.license.renewal_recovery_"+stage,jobId,context.correlationId,{productId,commandId},now]);
+  }
+  private async assertRenewalRecovery(tx:PoolClient,context:TenantContext,productId:string,jobId:string,d:GrantDecisionRow,now:Date,completing:boolean){
+    if(context.userId!=="system-atende-license-worker"||!Number.isFinite(now.getTime()))deny("lifecycle_recovery_denied");
+    const j=(await tx.query<LifecycleJobRow>("SELECT * FROM fmcc_atende_native_lifecycle_job WHERE tenant_id=$1 AND product_id=$2 AND id=$3 FOR UPDATE",[context.tenantId,productId,jobId])).rows[0];
+    if(!j||j.state!=="admitted"||j.run_at>now||j.expires_at<=now||j.command_id!==d.command_id||j.license_id!==d.license_id||
+      j.input.recoverExpired!==true||nativeFingerprint(parseLifecycleJob(j.input))!==j.input_sha256||
+      j.input.operation.kind!=="RENEW_PROOF"||j.input.operation.decisionId!==d.id||d.terms.lifecycleOperation!=="RENEW"||d.proof_revision<1)deny("lifecycle_recovery_denied");
+    const stopped=await tx.query("SELECT 1 FROM fmcc_audit_event WHERE tenant_id=$1 AND resource_id=$2 AND action IN ('atende.license.lifecycle_recovery_disabled','atende.license.renewal_recovery_completed') LIMIT 1",[context.tenantId,j.id]);
+    if(stopped.rowCount)deny("lifecycle_recovery_denied");
+    const attempt=(await tx.query<{n:number;last_attempt:Date|null}>("SELECT count(*)::int n,max(occurred_at) last_attempt FROM fmcc_audit_event WHERE tenant_id=$1 AND resource_id=$2 AND action='atende.license.renewal_recovery_started'",[context.tenantId,j.id])).rows[0];
+    if(completing?attempt.n<1||attempt.n>12:
+      attempt.n>=12||attempt.last_attempt!==null&&now.getTime()-attempt.last_attempt.getTime()<900000||
+      !(d.proof_state==="verified"&&d.verified_at&&now.getTime()-d.verified_at.getTime()>ATENDE_LICENSE_PROOF_TTL_MS||
+        attempt.n>0&&(d.proof_state==="needs_attention"||d.proof_state==="checking"&&d.proof_claimed_at&&now.getTime()-d.proof_claimed_at.getTime()>=ATENDE_LICENSE_LEASE_MS)))deny("lifecycle_recovery_denied");
+    const o=(await tx.query<AtendeOutboxRow>("SELECT * FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND product_id=$2 AND id=$3 FOR UPDATE",[context.tenantId,productId,d.command_id])).rows[0];
+    if(!o||o.decision_id!==d.id||o.invoice_id!==d.invoice_id||o.license_id!==j.license_id||o.operation_kind!=="GRANT"||
+      !["pending","blocked"].includes(o.state)||o.attempts!==0||o.receipt||o.claim_token||o.lease_until||o.review_required||commandLicenseSha256(o.body)!==o.body_sha256)deny("lifecycle_recovery_denied");
+    const req=parseCommandLicenseApplyBody(Buffer.from(o.body));
+    const b=await this.binding(tx,context.tenantId,productId,j.license_id);
+    if(req.schema_version!==COMMAND_LICENSE_RENEW_SCHEMA||req.command_id!==o.id||req.settlement_reference.invoice_id!==d.invoice_id||
+      req.settlement_reference.decision_id!==d.id||req.license_id!==b.id||b.lifecycle_status!=="ACTIVE"||b.review_required||
+      b.last_revision!==req.expected_revision||b.projection_sha256!==req.expected_projection_sha256)deny("lifecycle_recovery_denied");
+    await this.assertRenewalPredecessor(tx,context,b);
+    projectAtendePaidPeriod({renewal:true,paidStart:d.terms.periodStart,paidEnd:d.terms.periodEnd,lastRevision:b.last_revision,
+      currentStart:iso(b.period_start),currentEnd:iso(b.period_end)},now);
   }
   /** Discovery is not authority: each operation is rechecked under product and row locks.
    * Only explicitly opted-in schedules can be automatically retired or replaced. */
@@ -1785,7 +1842,8 @@ export class PostgresAtendeLicenseRepository {
         AND operation_kind IN ('REACTIVATE','REFUND_REVOKE') ORDER BY created_at DESC,id DESC LIMIT 101`,[context.tenantId,productId])).rows;
       const jobs=(await client.query(`SELECT j.id,j.license_id,j.input,j.state,j.attempts,j.run_at,j.expires_at,j.next_at,j.command_id,j.last_error,
         COALESCE(failure.n,0)::int recovery_failures,failure.last_attempt recovery_last_attempt,
-        EXISTS(SELECT 1 FROM fmcc_audit_event a WHERE a.tenant_id=j.tenant_id AND a.resource_id=j.id::text AND a.action='atende.license.lifecycle_recovery_disabled') recovery_disabled
+        EXISTS(SELECT 1 FROM fmcc_audit_event a WHERE a.tenant_id=j.tenant_id AND a.resource_id=j.id::text AND a.action='atende.license.lifecycle_recovery_disabled') recovery_disabled,
+        EXISTS(SELECT 1 FROM fmcc_audit_event a WHERE a.tenant_id=j.tenant_id AND a.resource_id=j.id::text AND a.action='atende.license.renewal_recovery_completed') recovery_completed
         FROM fmcc_atende_native_lifecycle_job j LEFT JOIN LATERAL (
           SELECT count(*)::int n,max(occurred_at) last_attempt FROM fmcc_audit_event WHERE tenant_id=j.tenant_id AND resource_id=j.id::text AND action='atende.license.lifecycle_recovery_failed'
         ) failure ON true WHERE j.tenant_id=$1 AND j.product_id=$2 ORDER BY j.created_at DESC,j.id DESC LIMIT 101`,[context.tenantId,productId])).rows;

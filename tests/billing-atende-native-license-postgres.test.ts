@@ -585,6 +585,38 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
     expect(await svc.dispatch(context,lateProof,productId,q.commandId!)).toMatchObject({state:"delivered",reviewRequired:null});
     expect((await pool.query("SELECT last_revision FROM fmcc_atende_native_license_binding WHERE id=$1",[frozen.license_id])).rows[0].last_revision).toBe(2);
   });
+  it("C06 renews expired proof only on the original unattempted authorized command",async()=>{
+    const f=await fixture(),first=await queued(f);await service().dispatch(context,proof,productId,first.commandId);
+    const next=await nextInvoice(f),end="2027-02-01T00:00:00.000Z";
+    let current=new Date("2027-01-02T00:00:00.000Z"),reads=0,deliveries=0;
+    await pool.query("UPDATE fmcc_billing_invoice SET period_end=$3 WHERE tenant_id=$1 AND id=$2",[tenant,next.invoiceId,end]);
+    const flags={...env,FMCC_ATENDEVENDEIA_LIFECYCLE_JOBS_ENABLED:"true",FMCC_ATENDEVENDEIA_LIFECYCLE_RECOVERY_ENABLED:"true",FMCC_ATENDEVENDEIA_LICENSE_RECONCILIATION_ENABLED:"true"};
+    const svc=new AtendeNativeLicenseService(repository,{read:async()=>{reads++;return "settled_verified";}},
+      {exchange:async(_kind,_source,body,check)=>{deliveries++;await check();const answer=result(body);if(answer.receipt)answer.receipt.applied_at=current.toISOString();await check(true);return answer;}},()=>current,flags);
+    const auth=()=>({...proof,verifiedAt:current});
+    const d=await svc.prepare(context,auth(),productId,{...terms(next),periodStart:"2027-01-01T00:00:00.000Z",periodEnd:end,lifecycleOperation:"RENEW"});
+    const input={operationId:randomUUID(),licenseId:d.license_id,runAt:current.toISOString(),expiresAt:new Date(current.getTime()+86400000).toISOString(),
+      approvalReference:"approval:renew-proof-recovery",recoverExpired:true,operation:{kind:"RENEW_PROOF",decisionId:d.id}};
+    await svc.scheduleLifecycleJob(context,auth(),productId,input);
+    const job=await repository.claimLifecycleJob(context,current);expect(job?.id).toBe(input.operationId);
+    const q=await svc.verifyAndQueue(context,auth(),productId,d.id);
+    await repository.finishLifecycleJob(context,job!,current,null);
+    const frozen=await outbox(q.commandId!);
+    expect(await repository.renewalRecoveryPending(tenant,current)).toEqual([]);
+    current=new Date(current.getTime()+300001);
+    expect(await repository.renewalRecoveryPending(foreignTenant,current)).toEqual([]);
+    expect(await repository.renewalRecoveryPending(tenant,current)).toEqual([expect.objectContaining({jobId:input.operationId,commandId:q.commandId,decisionId:d.id})]);
+    await expect(repository.claimProof(context,productId,d.id,current,input.operationId)).rejects.toThrow("lifecycle_recovery_denied");
+    const run=await svc.runWorker();
+    expect(run.recovery).toEqual([expect.objectContaining({jobId:input.operationId,state:"pending"})]);
+    expect(reads).toBe(2);expect(deliveries).toBe(0);
+    expect(await outbox(q.commandId!)).toMatchObject({id:frozen.id,decision_id:frozen.decision_id,invoice_id:frozen.invoice_id,body:frozen.body,body_sha256:frozen.body_sha256,state:"pending",attempts:0});
+    expect(await repository.renewalRecoveryPending(tenant,current)).toEqual([]);
+    await svc.runWorker();
+    expect(deliveries).toBe(1);expect((await outbox(q.commandId!)).state).toBe("delivered");
+    expect((await pool.query("SELECT count(*)::int n FROM fmcc_billing_invoice WHERE tenant_id=$1 AND subscription_id=$2",[tenant,f.subscriptionId])).rows[0].n).toBe(2);
+    expect((await pool.query("SELECT last_revision FROM fmcc_atende_native_license_binding WHERE id=$1",[frozen.license_id])).rows[0].last_revision).toBe(2);
+  });
   it("C06 canonical renewal preparation issues exactly one local invoice on the existing subscription", async () => {
     const f=await fixture(), first=await queued(f);
     await service().dispatch(context,proof,productId,first.commandId);

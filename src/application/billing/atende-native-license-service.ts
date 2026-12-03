@@ -183,10 +183,10 @@ export class AtendeNativeLicenseService {
     this.authority(context, productId, proof); nativeUuid(decisionId);
     return this.verifyGrantApproved(context,productId,decisionId,async()=>this.authority(context,productId,proof));
   }
-  private async verifyGrantApproved(context:TenantContext,productId:string,decisionId:string,authority:()=>Promise<void>,job?:LifecycleJobRow){
+  private async verifyGrantApproved(context:TenantContext,productId:string,decisionId:string,authority:()=>Promise<void>,job?:LifecycleJobRow,renewalRecoveryJobId?:string){
     await authority();
     if (this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED !== "true") deny("payment_readback_disabled", 503);
-    const claim = await this.repository.claimProof(context, productId, decisionId, this.clock());
+    const claim = renewalRecoveryJobId?await this.repository.claimProof(context,productId,decisionId,this.clock(),renewalRecoveryJobId):await this.repository.claimProof(context, productId, decisionId, this.clock());
     const c = claim.canonical; let outcome = "needs_attention";
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -322,6 +322,19 @@ export class AtendeNativeLicenseService {
       this.env.FMCC_ATENDEVENDEIA_LICENSE_RECONCILIATION_ENABLED==="true"&&this.env.FMCC_ATENDEVENDEIA_LICENSE_WORKER_ENABLED==="true"&&
       this.env.FMCC_ATENDEVENDEIA_LICENSE_ENABLED==="true"&&this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED==="true";
     if(recoveryEnabled()){
+      for(const item of await this.repository.renewalRecoveryPending(tenantId,this.clock())){
+        if(!recoveryEnabled())break;
+        try{
+          const authority=async()=>{if(!recoveryEnabled())deny("lifecycle_recovery_disabled",503);};
+          const result=await this.verifyGrantApproved(context,item.productId,item.decisionId,authority,undefined,item.jobId);
+          if(result.commandId!==item.commandId)deny("financial_evidence_pending");
+          recovery.push({jobId:item.jobId,state:result.state});
+        }catch(e){
+          try{await this.repository.recordRecoveryFailure(context,item.productId,item.jobId,this.clock(),e instanceof AtendeLicenseDenied?e.code:"lifecycle_recovery_unavailable");}
+          catch{/* No success is inferred from failed audit storage. */}
+          recovery.push({jobId:item.jobId,state:"needs_attention"});
+        }
+      }
       for(const item of await this.repository.recoveryPending(tenantId,this.clock())){
         const actionEnabled=()=>item.action==="SUSPEND"?this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED==="true":
           item.action==="MIGRATE_PLAN"?this.env.FMCC_ATENDEVENDEIA_MIGRATION_ENABLED==="true":this.env.FMCC_ATENDEVENDEIA_RESTORATION_ENABLED==="true";

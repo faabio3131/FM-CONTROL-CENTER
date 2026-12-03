@@ -30,7 +30,6 @@ export function parseLifecycleJob(value:unknown):LifecycleJobInput{
   const input=parseRestoration(op.input);if(input.licenseId!==value.licenseId)deny("lifecycle_job_scope_invalid",400);
   operation={kind:"RESTORATION",input};
  }else return deny("lifecycle_job_invalid",400);
- if(value.recoverExpired===true&&operation.kind==="RENEW_PROOF")deny("lifecycle_job_recovery_not_applicable",400);
  return {operationId:value.operationId,licenseId:value.licenseId,runAt:value.runAt,expiresAt:value.expiresAt,approvalReference:value.approvalReference,operation,
  ...(value.recoverExpired===undefined?{}:{recoverExpired:value.recoverExpired})};
 }

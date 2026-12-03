@@ -18,11 +18,11 @@ describe("C06 lifecycle job intent",()=>{
   expect(()=>parseLifecycleJob({...base,operation:{kind:"RESTORATION",input:{...input,action:"REACTIVATE",consentReference:null}}})).toThrow();
   expect(parseLifecycleJob({...base,operation:{kind:"RESTORATION",input:{...input,action:"REACTIVATE",consentReference:"consent:customer"}}}).operation.kind).toBe("RESTORATION");
  });
- it("recovery is explicit, finite and excluded from renewal proof jobs",()=>{
+ it("recovery is explicit and finite, including the same renewal command",()=>{
   const input={...base,operation:{kind:"MIGRATION_PROOF",decisionId:uiId(3)},recoverExpired:true};
   expect(parseLifecycleJob(input)).toEqual(input);
   expect(()=>parseLifecycleJob({...input,recoverExpired:"true"})).toThrow();
-  expect(()=>parseLifecycleJob({...input,operation:{kind:"RENEW_PROOF",decisionId:uiId(3)}})).toThrow("lifecycle_job_recovery_not_applicable");
+  expect(parseLifecycleJob({...input,operation:{kind:"RENEW_PROOF",decisionId:uiId(3)}}).recoverExpired).toBe(true);
   expect(lifecycleRecoveryUuid("a".repeat(64))).toBe("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
  });
  it("bounds rechecks and never loops immediately",()=>{
