@@ -23,7 +23,7 @@ export interface AtendeLicensePanelProps {
 const asRecord = (value: unknown): Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value)
   ? value as Record<string, unknown> : {};
 const actionLabels = { register_source: "Cadastrar fonte de licença", publish_mapping: "Publicar vínculo", prepare: "Aprovar preparação",
-  verify_and_queue: "Verificar pagamento e admitir entrega", dispatch: "Entregar licença", reconcile: "Consultar recibo", retry_exact: "Confirmar recuperação da mesma entrega" };
+  verify_and_queue: "Verificar pagamento e admitir entrega", dispatch: "Entregar licença", reconcile: "Consultar recibo", retry_exact: "Confirmar recuperação da mesma entrega", fence_suspension:"Confirmar retirada remota definitiva" };
 
 export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, sourceContract }: AtendeLicensePanelProps) {
   const [view, setView] = useState(initialView), [busy, setBusy] = useState(false);
@@ -167,7 +167,7 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
           setFeedback(result.state === "pending" ? { tone: "success", text: "Pagamento verificado e entrega admitida. Acompanhe o comando na fila de licenças." }
             : { tone: "info", text: "Verificação registrada. Confira o estado da decisão e da entrega antes de prosseguir." });
         } else {
-          setFeedback(result.state === "delivered"
+          setFeedback(result.state==="superseded"&&request.action==="fence_suspension"?{tone:"success",text:"Retirada remota confirmada. Uma nova suspensão exige nova decisão e nova prova financeira."}:result.state === "delivered"
             ? { tone: result.reviewRequired ? "info" : "success", text: result.reviewRequired
               ? "Recibo registrado com divergência que exige revisão. Confira a projeção corrente no histórico."
               : "Recibo de entrega registrado. Confira a projeção corrente e a vigência da assinatura no AtendeVendeIA." }
@@ -232,7 +232,7 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
         : review.request.action === "prepare" ? "A preparação registra o período e o pagador aprovados. A entrega depende da verificação financeira."
           : review.request.action === "verify_and_queue" ? "O servidor consultará o pagamento e revalidará a oferta e a fatura antes de admitir a entrega."
             : review.request.action === "dispatch" ? "Esta ação solicita a aplicação da revisão aprovada no AtendeVendeIA. Uma resposta incerta será acompanhada por consulta do recibo."
-              : review.request.action === "retry_exact" ? "Esta recuperação mantém o mesmo comando, revisão e conteúdo. O servidor exigirá consulta recente sem recibo, nova prova financeira e autorização atual antes da tentativa limitada."
+              : review.request.action === "fence_suspension" ? "O receptor registrará um bloqueio permanente do comando expirado se ele ainda não tiver sido aplicado. Se já houver recibo, ele prevalecerá. Uma nova suspensão exigirá nova prova financeira." : review.request.action === "retry_exact" ? "Esta recuperação mantém o mesmo comando, revisão e conteúdo. O servidor exigirá consulta recente sem recibo, nova prova financeira e autorização atual antes da tentativa limitada."
               : "Esta ação consulta o recibo da tentativa e a projeção corrente. O resultado será registrado no histórico."}</p>
       <form onSubmit={event => void confirm(event)} aria-describedby="license-review-effect" className={styles.reviewForm}>
         <label>Senha da conta corporativa FM
@@ -384,15 +384,16 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
           {c.next_apply_at && Date.parse(c.next_apply_at) > view.observedAt ? <p>Próxima tentativa de entrega a partir de {dateLabel(c.next_apply_at)}.</p> : null}
           {c.next_receipt_at && Date.parse(c.next_receipt_at) > view.observedAt ? <p>Próxima consulta de recibo a partir de {dateLabel(c.next_receipt_at)}.</p> : null}
           {c.state === "processing" ? <p>Processamento até {dateLabel(c.lease_until)}. Atualize a consulta após esse prazo.</p> : null}
+          {c.fence ? <p>Retirada remota confirmada em {dateLabel(c.fence.fenced_at)}. Digest: <code>{c.fence.body_sha256}</code>.</p> : null}
           {c.receipt ? <p>Recibo da revisão {c.receipt.revision}: aplicado em {dateLabel(c.receipt.applied_at)}.</p> : <p>Recibo ainda não confirmado.</p>}
           <p>Estado observado no AtendeVendeIA: {c.current_projection ? integrityLabels[c.current_projection.integrity] ?? "Estado indisponível" : "Ainda não consultado"}
             {c.current_projection?.revision !== null && c.current_projection?.revision !== undefined ? ` · revisão ${c.current_projection.revision}` : ""}.</p>
           {c.review_required ? <p role="status">Esta entrega exige revisão por divergência financeira, contratual ou da projeção.</p> : null}
           <div className="alert-actions">{commandActions(view, c, canWrite).map(action => <button key={action} className="button" type="button" disabled={locked}
-            onClick={() => openReview({ action, commandId: c.id }, action === "dispatch" ? "Revisar entrega da licença" : action === "retry_exact" ? "Revisar recuperação da mesma entrega" : "Revisar consulta do recibo", [
+            onClick={() => openReview({ action, commandId: c.id }, action === "dispatch" ? "Revisar entrega da licença" : action === "fence_suspension" ? "Revisar retirada remota definitiva" : action === "retry_exact" ? "Revisar recuperação da mesma entrega" : "Revisar consulta do recibo", [
               { label: "Comando", value: c.id }, { label: "Fatura", value: c.invoice_id??"Não se aplica — cancelamento contratual" },
               { label: "Revisão", value: String(c.revision) }, { label: "Estado", value: deliveryLabels[c.state] ?? "Indisponível" },
-            ])}>{action === "dispatch" ? "Revisar entrega" : action === "retry_exact" ? "Revisar recuperação da mesma entrega" : "Revisar consulta do recibo"}</button>)}</div>
+            ])}>{action === "dispatch" ? "Revisar entrega" : action === "fence_suspension" ? "Revisar retirada remota definitiva" : action === "retry_exact" ? "Revisar recuperação da mesma entrega" : "Revisar consulta do recibo"}</button>)}</div>
           <details><summary>Identificadores e evidências</summary><p>Comando: <code>{c.id}</code></p><p>Licença: <code>{c.license_id}</code></p>
             <p>Digest do comando: <code>{c.body_sha256}</code></p>{c.receipt ? <p>Digest no recibo: <code>{c.receipt.projection_sha256}</code></p> : null}
             {c.current_projection?.projection_sha256 ? <p>Digest da projeção consultada: <code>{c.current_projection.projection_sha256}</code></p> : null}

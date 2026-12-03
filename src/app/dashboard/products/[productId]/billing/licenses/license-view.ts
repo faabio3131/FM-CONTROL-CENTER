@@ -22,6 +22,7 @@ export interface LicenseDecisionView {
 export interface LicenseCommandView {
   id: string; license_id: string; decision_id: string; invoice_id: string | null;
   lifecycleAction?: "CANCEL" | "SUSPEND"; effectiveAt?: string;
+  fence_attempts?:number;next_fence_at?:string|null;fence?:{fenced_at:string;body_sha256:string}|null;
   revision: number; body_sha256: string; state: string; attempts: number;
   receipt: { revision: number; applied_at: string; projection_sha256: string } | null;
   current_projection: { revision: number | null; projection_sha256: string | null; integrity: string } | null;
@@ -53,7 +54,7 @@ export type LicenseAction =
   | { action: "publish_mapping"; input: AtendeMappingInput }
   | { action: "prepare"; input: AtendePrepareInput }
   | { action: "verify_and_queue"; decisionId: string }
-  | { action: "dispatch" | "reconcile" | "retry_exact"; commandId: string };
+  | { action: "dispatch" | "reconcile" | "retry_exact" | "fence_suspension"; commandId: string };
 
 const invalid = (): never => { throw new Error("license_view_unavailable"); };
 const record = (v: unknown): Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
@@ -139,6 +140,8 @@ export function readAtendeLicenseView(value: unknown, observedAt?: number): Aten
       const adoption = handoff.adoptionReference === null ? null : record(handoff.adoptionReference);
       return { id: string(c.id), license_id: string(c.license_id), decision_id: string(c.decision_id), invoice_id: nullableString(c.invoice_id),
         ...(c.lifecycleAction===undefined ? (c.invoice_id===null?invalid():{}) : c.lifecycleAction==="CANCEL" && c.invoice_id===null ? {lifecycleAction:"CANCEL" as const,effectiveAt:date(c.effectiveAt)} : c.lifecycleAction==="SUSPEND" && c.invoice_id!==null ? {lifecycleAction:"SUSPEND" as const,effectiveAt:date(c.effectiveAt)} : invalid()),
+        ...(c.fence_attempts===undefined?{}:{fence_attempts:integer(c.fence_attempts),next_fence_at:nullableDate(c.next_fence_at),
+          fence:c.fence===null?null:{fenced_at:date(record(c.fence).fenced_at),body_sha256:string(record(c.fence).body_sha256)}}),
         revision: integer(c.revision), body_sha256: string(c.body_sha256), state: string(c.state), attempts: integer(c.attempts),
         review_required: nullableString(c.review_required), last_error: nullableString(c.last_error), created_at: date(c.created_at),
         delivered_at: nullableDate(c.delivered_at), lease_until: nullableDate(c.lease_until),
@@ -177,14 +180,18 @@ export function utcInput(value: string): string | null {
 }
 const proofFresh = (date: string | null, now: number): boolean => date !== null && Date.parse(date) <= now && now - Date.parse(date) <= 300_000;
 const due = (date: string | null, now: number): boolean => date === null || Date.parse(date) <= now;
-export function commandActions(view: AtendeLicenseView, command: LicenseCommandView, canWrite: boolean, now = view.observedAt): ("dispatch" | "reconcile" | "retry_exact")[] {
+export function commandActions(view: AtendeLicenseView, command: LicenseCommandView, canWrite: boolean, now = view.observedAt): ("dispatch" | "reconcile" | "retry_exact" | "fence_suspension")[] {
   if (!canWrite || !view.capabilities.deliveryEnabled) return [];
   const applyAvailable = command.apply_attempts < view.capabilities.maxApplyAttempts && due(command.next_apply_at, now);
   const receiptAvailable = command.readback_attempts < view.capabilities.maxReceiptAttempts && due(command.next_receipt_at, now);
   if (command.state === "pending" && !command.review_required) return applyAvailable && (!command.lifecycleAction || (command.lifecycleAction==="CANCEL"?view.capabilities.cancellationEnabled:view.capabilities.suspensionEnabled&&proofFresh(command.effectiveAt??null,now))) ? ["dispatch"] : [];
   if (command.state === "processing") return receiptAvailable && command.lease_until && Date.parse(command.lease_until) <= now ? ["reconcile"] : [];
-  const actions: ("reconcile" | "retry_exact")[] = receiptAvailable && ["unknown", "delivered", "blocked"].includes(command.state) ? ["reconcile"] : [];
-  if(command.lifecycleAction==="SUSPEND")return actions;
+  const actions: ("reconcile" | "retry_exact" | "fence_suspension")[] = receiptAvailable && ["unknown", "delivered", "blocked"].includes(command.state) ? ["reconcile"] : [];
+  if(command.lifecycleAction==="SUSPEND"){
+    if(view.capabilities.suspensionEnabled&&["unknown","blocked"].includes(command.state)&&!command.receipt&&!command.fence&&command.apply_attempts>0&&
+      command.fence_attempts!==undefined&&command.fence_attempts<12&&due(command.next_fence_at??null,now)&&command.effectiveAt&&now-Date.parse(command.effectiveAt)>300_000)actions.push("fence_suspension");
+    return actions;
+  }
   if(command.lifecycleAction==="CANCEL") {
     if(view.capabilities.cancellationEnabled && command.state==="unknown" && !command.receipt && !command.review_required && command.apply_attempts>0 && applyAvailable && proofFresh(command.last_not_found_at,now))actions.push("retry_exact");
     return actions;
@@ -212,7 +219,7 @@ export function licenseOrigin(value: string): string | null {
   } catch { return null; }
 }
 export const deliveryLabels: Record<string, string> = { pending: "Aguardando entrega", processing: "Em processamento",
-  unknown: "Resultado incerto", delivered: "Entrega registrada", blocked: "Entrega bloqueada", superseded:"Retirada antes da entrega" };
+  unknown: "Resultado incerto", delivered: "Entrega registrada", blocked: "Entrega bloqueada", superseded:"Retirada definitivamente" };
 export const proofLabels: Record<string, string> = { prepared: "Termos preparados", checking: "Verificação em andamento",
   verified: "Pagamento verificado", needs_attention: "Pagamento requer atenção" };
 export const proofOutcomeLabels: Record<string, string> = { settled_verified: "Liquidação verificada", unpaid_verified: "Pagamento não liquidado",
@@ -229,7 +236,7 @@ export function readActionResult(action: LicenseAction, value: unknown): Record<
   } else if (action.action === "verify_and_queue") {
     if (result.decisionId !== action.decisionId || !["pending", "processing", "unknown", "delivered", "blocked", "needs_attention"].includes(string(result.state)) ||
       !(result.commandId === null || typeof result.commandId === "string" && result.commandId.length > 0)) return invalid();
-  } else if (result.commandId !== action.commandId || !["pending", "processing", "unknown", "delivered", "blocked"].includes(string(result.state)) ||
+  } else if (result.commandId !== action.commandId || !["pending", "processing", "unknown", "delivered", "blocked", ...(action.action==="fence_suspension"?["superseded"]:[])].includes(string(result.state)) ||
     !(result.reviewRequired === null || typeof result.reviewRequired === "string")) return invalid();
   return result;
 }

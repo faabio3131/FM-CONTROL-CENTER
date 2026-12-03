@@ -43,6 +43,18 @@ describe("Atende C04: display and action boundaries", () => {
     expect(commandActions(complete, command, true, uiNow + 300_001)).toEqual([]);
     expect(commandActions(complete, { ...command, state: "unknown", apply_attempts: 1 }, true, uiNow)).toEqual(["reconcile"]);
   });
+  it("allows fencing only an attempted uncertain expired suspension and never a blind retry",()=>{
+    const view=licenseUiFixture();view.capabilities.suspensionEnabled=true;
+    const cmd={...uiCommand("unknown"),lifecycleAction:"SUSPEND" as const,effectiveAt:new Date(uiNow-300001).toISOString(),
+      apply_attempts:1,fence_attempts:0,next_fence_at:null,fence:null};
+    expect(commandActions(view,cmd,true,uiNow)).toEqual(["reconcile","fence_suspension"]);
+    expect(commandActions(view,{...cmd,effectiveAt:new Date(uiNow-300000).toISOString()},true,uiNow)).toEqual(["reconcile"]);
+    expect(commandActions(view,{...cmd,fence_attempts:12},true,uiNow)).toEqual(["reconcile"]);
+    expect(commandActions(view,{...cmd,next_fence_at:new Date(uiNow+1).toISOString()},true,uiNow)).toEqual(["reconcile"]);
+    expect(commandActions(view,{...cmd,state:"superseded"},true,uiNow)).toEqual([]);
+    expect(readActionResult({action:"fence_suspension",commandId:cmd.id},{commandId:cmd.id,state:"superseded",reviewRequired:null}).state).toBe("superseded");
+    expect(()=>readActionResult({action:"reconcile",commandId:cmd.id},{commandId:cmd.id,state:"superseded",reviewRequired:null})).toThrow();
+  });
   it("rejects unavailable or malformed canonical data rather than authorizing an empty view", () => {
     expect(() => readAtendeLicenseView({})).toThrow();
     expect(() => readAtendeLicenseView({ ...licenseUiFixture(), capabilities: { deliveryEnabled: "true" } })).toThrow();

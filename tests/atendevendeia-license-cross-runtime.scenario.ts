@@ -277,6 +277,68 @@ describe('C04 actual Command sender ↔ Atende HTTPS + PostgreSQL + Firestore',(
    await expect(svc.retryExact(context,auth(),productId,commandId)).rejects.toThrow('suspension_reconciliation_required');
   }finally{await control('set_domain_clock',{now:null});}
  });
+ it('C06 fences a lost unsent suspension over signed HTTPS, recovers lost fence ACK and safely replaces it',async()=>{
+  const f=await fixture(false,1),initial=await queued(f);
+  expect(await service().dispatch(context,proof(),productId,initial.commandId)).toMatchObject({state:'delivered',reviewRequired:null});
+  const licenseId=initial.request.license_id,policyId='c06_native_suspend';
+  const unpaid=await newInvoice(f),dueDate=fmLocalCivilDate(new Date(f.end));
+  const periodEnd=new Date(Date.parse(f.end)+30*86400000).toISOString();
+  await pool.query("UPDATE fmcc_billing_invoice SET status='pending',period_end=$3 WHERE tenant_id=$1 AND id=$2",[tenant,unpaid.invoiceId,periodEnd]);
+  await pool.query("UPDATE fmcc_billing_provider_payment SET status='pending' WHERE tenant_id=$1 AND invoice_id=$2",[tenant,unpaid.invoiceId]);
+  payments.set(unpaid.paymentId,{invoiceId:unpaid.invoiceId,customer:unpaid.payer,amount:14990,status:'OVERDUE',dueDate});
+  let current=new Date(),loseApply=true,loseFence=true;
+  const auth=()=>({userId:context.userId,verifiedAt:current});
+  const suspensionEnv={...env,FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED:'true'};
+  const transport=new AtendeLicenseTransport({fetcher:async(input,init)=>{
+   if(String(input).endsWith('/apply')&&loseApply){loseApply=false;throw Error('synthetic lost apply before remote arrival');}
+   const response=await buffered(await fetch(input,init));
+   if(String(input).endsWith('/fence')&&loseFence){loseFence=false;throw Error('synthetic fence ACK lost');}
+   return response;
+  }});
+  const svc=new AtendeNativeLicenseService(repository,paymentClient,transport,()=>current,suspensionEnv);
+  const policy=await svc.publishSuspendPolicy(context,auth(),productId,{licenseId,policyId,expectedVersion:0,enabled:true,approvalReference:'fixture:suspend-policy',
+   calendar:{authority:'fm_governed_business_calendar',revision:'fixture-suspend-calendar',timezone:'America/Sao_Paulo',
+    validFrom:dueDate,validThrough:fmLocalCivilDate(new Date(Date.parse(f.end)+30*86400000)),holidays:[]}});
+  await control('authorize_suspension',{tenantId:f.localTenantId,policyId,policyVersion:policy.version});
+  await svc.publishSuspendDue(context,auth(),productId,{licenseId,invoiceId:unpaid.invoiceId,expectedVersion:0,dueDate,approvalReference:'fixture:invoice-due'});
+  const input={licenseId,invoiceId:unpaid.invoiceId,operationId:randomUUID(),expectedRevision:1,policyId,policyVersion:policy.version,approvalReference:'fixture:suspend'};
+  await expect(svc.requestSuspension(context,auth(),productId,input)).rejects.toThrow('suspension_not_due');
+  current=new Date(Date.parse(f.end)+10*86400000);
+  try{
+   await control('set_domain_clock',{now:current.getTime()});
+   const q=await svc.requestSuspension(context,auth(),productId,input);
+   expect(q.state).toBe('pending');expect(q.commandId).not.toBeNull();const commandId=q.commandId!;
+   const body=JSON.parse((await outbox(commandId)).body);
+   expect(body).toMatchObject({action:'SUSPEND',revision:2,financial_reference:{kind:'unpaid_verified',invoice_id:unpaid.invoiceId}});
+   expect((await snapshot(f)).subscription).toMatchObject({status:'ACTIVE'});
+   expect(await svc.dispatch(context,auth(),productId,commandId)).toMatchObject({state:'unknown'});
+   expect((await snapshot(f)).state).toMatchObject({revision:1});
+   await expect(svc.fenceSuspension(context,auth(),productId,commandId)).rejects.toThrow('suspension_fence_not_due');
+   current=new Date(current.getTime()+10*60_000);
+   await control('set_domain_clock',{now:current.getTime()});
+   expect(await svc.reconcile(context,auth(),productId,commandId)).toMatchObject({state:'unknown'});
+   expect((await outbox(commandId)).last_not_found_at).not.toBeNull();
+   expect(await svc.fenceSuspension(context,auth(),productId,commandId)).toMatchObject({state:'unknown'});
+   const fencedRemote=await snapshot(f);expect(fencedRemote.state).toMatchObject({revision:1});
+   expect(fencedRemote.receipts).toHaveLength(2);
+   expect((fencedRemote.receipts as Record<string,unknown>[]).find(r=>r.command_id===commandId)).toMatchObject({schema_version:'atendevendeia.command.license.fence-record.v1',body_sha256:commandLicenseSha256((await outbox(commandId)).body)});
+   await expect(svc.requestSuspension(context,auth(),productId,{...input,operationId:randomUUID()})).rejects.toThrow('prior_command_unresolved');
+   const raw=(await outbox(commandId)).body as string,s=await source(),direct=new AtendeLicenseTransport({fetcher:fetch});
+   await expect(direct.exchange('apply',s,raw,async()=>{})).rejects.toThrow('remote_outcome_unknown');
+   current=new Date(current.getTime()+10*60_000);await control('set_domain_clock',{now:current.getTime()});
+   expect(await svc.fenceSuspension(context,auth(),productId,commandId)).toMatchObject({state:'superseded',reviewRequired:null});
+   const local=await outbox(commandId);expect(local.fence).toMatchObject({command_id:commandId,body_sha256:local.body_sha256,expected_revision:1});
+   expect(local.receipt).toBeNull();expect(local.fence_attempts).toBe(2);
+   expect((await pool.query("SELECT status FROM fmcc_billing_subscription WHERE id=$1",[f.subscriptionId])).rows[0].status).toBe('active');
+   await expect(pool.query("UPDATE fmcc_atende_native_license_outbox SET fence=NULL WHERE id=$1",[commandId])).rejects.toThrow(/immutable/);
+   const replacement=await svc.requestSuspension(context,auth(),productId,{...input,operationId:randomUUID()});
+   expect(replacement.commandId).not.toBe(commandId);
+   expect(await svc.dispatch(context,auth(),productId,replacement.commandId!)).toMatchObject({state:'delivered',reviewRequired:null});
+   expect((await snapshot(f)).state).toMatchObject({revision:2});
+   expect((await snapshot(f)).receipts).toHaveLength(3);
+   await expect(direct.exchange('apply',s,raw,async()=>{})).rejects.toThrow('remote_outcome_unknown');
+  }finally{await control('set_domain_clock',{now:null});}
+ });
  it('C06 scheduled cancellation uses the same native outbox and authenticates the terminal receipt in both runtimes',async()=>{
   const f=await fixture(),initial=await queued(f);await service().dispatch(context,proof(),productId,initial.commandId);
   const policyId='c06_cancel_after_coverage',licenseId=initial.request.license_id;
