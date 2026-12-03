@@ -486,6 +486,47 @@ describe('C04 actual Command sender ↔ Atende HTTPS + PostgreSQL + Firestore',(
     expect((await snapshot(f)).receipts).toHaveLength(5);expect(applies).toBe(4);
   }finally{await control('set_domain_clock',{now:null});}
  });
+ it('C06 worker recovers expired authorized refund command through signed fence and admits only one replacement',async()=>{
+  const f=await fixture();await pool.query("UPDATE fmcc_billing_invoice SET period_end=$2 WHERE id=$1",[f.invoiceId,f.end]);
+  const initial=await queued(f);await service().dispatch(context,proof(),productId,initial.commandId);
+  let current=new Date(),loseApply=true,loseFence=true,applies=0,fences=0;
+  const auth=()=>({userId:context.userId,verifiedAt:current});
+  const svc=new AtendeNativeLicenseService(repository,paymentClient,new AtendeLicenseTransport({fetcher:async(input,init)=>{
+    const path=String(input),apply=path.endsWith('/apply'),fence=path.endsWith('/fence');
+    if(apply){applies++;if(loseApply){loseApply=false;throw Error('synthetic apply lost before receiver');}}
+    if(fence)fences++;
+    const response=await buffered(await fetch(input,init));
+    if(fence&&loseFence){loseFence=false;throw Error('synthetic fence acknowledgement lost');}
+    return response;
+  }}),()=>current,{...env,FMCC_ATENDEVENDEIA_RESTORATION_ENABLED:'true',FMCC_ATENDEVENDEIA_LIFECYCLE_JOBS_ENABLED:'true',
+    FMCC_ATENDEVENDEIA_LIFECYCLE_RECOVERY_ENABLED:'true',FMCC_ATENDEVENDEIA_LICENSE_RECONCILIATION_ENABLED:'true'});
+  const licenseId=initial.request.license_id,policy=await svc.publishRestorationPolicy(context,auth(),productId,{action:'REFUND_REVOKE',licenseId,policyId:'automatic_refund',expectedVersion:0,enabled:true,approvalReference:'fixture:policy'});
+  await control('authorize_refund_revocation',{tenantId:f.localTenantId,policyId:policy.policy_id,policyVersion:policy.version});
+  const input={operationId:randomUUID(),licenseId,runAt:current.toISOString(),expiresAt:new Date(current.getTime()+86400000).toISOString(),approvalReference:'fixture:recovery',recoverExpired:true,
+    operation:{kind:'RESTORATION',input:{action:'REFUND_REVOKE',operationId:randomUUID(),licenseId,invoiceId:f.invoiceId,expectedRevision:1,policyId:policy.policy_id,policyVersion:policy.version,approvalReference:'fixture:refund',consentReference:null}}};
+  await svc.scheduleLifecycleJob(context,auth(),productId,input);
+  await pool.query("UPDATE fmcc_billing_invoice SET status='refunded' WHERE id=$1",[f.invoiceId]);
+  await pool.query("UPDATE fmcc_billing_provider_payment SET status='refunded' WHERE invoice_id=$1",[f.invoiceId]);
+  payments.set(f.paymentId,{invoiceId:f.invoiceId,customer:f.payer,amount:14990,status:'REFUNDED'});
+  try{
+    await control('set_domain_clock',{now:current.getTime()});
+    const first=await svc.runWorker(),job=first.jobs?.find(j=>j.jobId===input.operationId);
+    expect(job?.state).toBe('admitted');const commandId=job?.commandId;expect(commandId).toBeTruthy();
+    expect((await outbox(commandId!)).state).toBe('unknown');expect(applies).toBe(1);
+    expect((await snapshot(f)).subscription).toMatchObject({status:'ACTIVE'});
+    current=new Date(current.getTime()+600001);await control('set_domain_clock',{now:current.getTime()});
+    await svc.runWorker();expect((await outbox(commandId!)).state).toBe('unknown');expect(fences).toBe(1);
+    expect((await pool.query("SELECT count(*)::int n FROM fmcc_atende_native_lifecycle_job WHERE license_id=$1",[licenseId])).rows[0].n).toBe(1);
+    current=new Date(current.getTime()+600001);await control('set_domain_clock',{now:current.getTime()});
+    const second=await svc.runWorker();expect((await outbox(commandId!)).state).toBe('superseded');expect(fences).toBe(2);
+    const child=second.recovery?.find(j=>j.state==='pending');expect(child?.jobId).toBeTruthy();
+    const third=await svc.runWorker();expect(third.jobs).toEqual(expect.arrayContaining([expect.objectContaining({jobId:child!.jobId,state:'admitted'})]));
+    expect((await snapshot(f)).subscription).toMatchObject({status:'CANCELLED'});expect(applies).toBe(2);
+    expect((await pool.query("SELECT count(*)::int n FROM fmcc_billing_invoice WHERE subscription_id=$1",[f.subscriptionId])).rows[0].n).toBe(1);
+    expect((await pool.query("SELECT count(*)::int n FROM fmcc_atende_native_lifecycle_job WHERE license_id=$1",[licenseId])).rows[0].n).toBe(2);
+    await svc.runWorker();expect(applies).toBe(2);expect(fences).toBe(2);
+  }finally{await control('set_domain_clock',{now:null});}
+ });
  it('C06 scheduled cancellation uses the same native outbox and authenticates the terminal receipt in both runtimes',async()=>{
   const f=await fixture(),initial=await queued(f);await service().dispatch(context,proof(),productId,initial.commandId);
   const policyId='c06_cancel_after_coverage',licenseId=initial.request.license_id;
