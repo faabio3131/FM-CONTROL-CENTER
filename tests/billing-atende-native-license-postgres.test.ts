@@ -125,6 +125,31 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
     await expect(svc.prepareMigration(context,proof,productId,{...input,periodEnd:"2027-03-01T00:00:00.000Z"})).rejects.toThrow("operation_conflict");
     await expect(pool.query("UPDATE fmcc_atende_native_migration_policy SET enabled=false WHERE tenant_id=$1 AND license_id=$2",[tenant,b.id])).rejects.toThrow("immutable");
     await expect(svc.verifyAndQueue(context,proof,productId,a.decisionId)).rejects.toThrow("financial_proof_not_applicable");
+    await expect(svc.verifyMigration(context,proof,productId,a.decisionId)).rejects.toThrow("migration_not_due");
+    // Synthetic PSP settlement. No provider write or real charge.
+    await pool.query("UPDATE fmcc_billing_invoice SET status='paid' WHERE id=$1",[a.invoiceId]);
+    const paymentId="pay_"+randomUUID();
+    await pool.query("INSERT INTO fmcc_billing_provider_payment(tenant_id,invoice_id,gateway_account_id,external_payment_id,status) VALUES($1,$2,$3,$4,'received')",[tenant,a.invoiceId,gatewayId,paymentId]);
+    let current=new Date("2027-01-01T00:00:00.000Z"),calls=0;
+    const auth=()=>({userId:context.userId,verifiedAt:current});
+    const migratedSvc=new AtendeNativeLicenseService(repository,{read:async(_account,expected)=>{
+      calls++;expect(expected).toMatchObject({invoiceId:a.invoiceId,amountMinor:29990,paymentId,providerCustomerRef:f.payer});return "settled_verified";
+    }},{exchange:async(_kind,_source,body,check)=>{await check();const answer=result(body);if(answer.receipt)answer.receipt.applied_at=current.toISOString();await check(true);return answer;}},()=>current,
+      {...env,FMCC_ATENDEVENDEIA_MIGRATION_ENABLED:"true"});
+    const q=await migratedSvc.verifyMigration(context,auth(),productId,a.decisionId);
+    expect(q.state).toBe("pending");expect(q.commandId).not.toBeNull();
+    expect(await migratedSvc.verifyMigration(context,auth(),productId,a.decisionId)).toEqual(q);expect(calls).toBe(1);
+    const body=parseCommandLicenseMutationBody(Buffer.from((await outbox(q.commandId!)).body));
+    expect(body).toMatchObject({action:"MIGRATE_PLAN",revision:2,plan_binding:{mapping_id:target.id},period_start:a.terms.periodStart,period_end:a.terms.periodEnd});
+    expect((await pool.query("SELECT plan_code FROM fmcc_billing_subscription WHERE id=$1",[f.subscriptionId])).rows[0].plan_code).toBe("PRO_R1");
+    await expect(pool.query("UPDATE fmcc_atende_native_license_binding SET mapping_id=$2 WHERE id=$1",[b.id,target.id])).rejects.toThrow("mapping_transition_denied");
+    expect(await migratedSvc.dispatch(context,auth(),productId,q.commandId!)).toMatchObject({state:"delivered",reviewRequired:null});
+    expect((await pool.query("SELECT plan_code FROM fmcc_billing_subscription WHERE id=$1",[f.subscriptionId])).rows[0].plan_code).toBe("PREMIUM_MIGRATION");
+    expect((await pool.query("SELECT mapping_id,last_revision FROM fmcc_atende_native_license_binding WHERE id=$1",[b.id])).rows[0]).toEqual({mapping_id:target.id,last_revision:2});
+    expect(await migratedSvc.reconcile(context,auth(),productId,q.commandId!)).toMatchObject({state:"delivered",reviewRequired:null});
+    // Historical invoice retains original approved price despite current plan.
+    expect(await migratedSvc.reconcile(context,auth(),productId,initial.commandId)).toMatchObject({state:"delivered"});
+
   });
   it("stores explicit approved periods and has idempotent preparation without accepting client outcomes", async () => {
     const f = await fixture(), input = terms(f), svc = service();

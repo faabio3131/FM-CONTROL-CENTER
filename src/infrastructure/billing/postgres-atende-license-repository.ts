@@ -14,7 +14,7 @@ import {
 import type { TenantContext } from "@/domain/security/tenant-context";
 import { buildAtendeSuspension, type AtendeSuspensionInput, type AtendeSuspensionInvoice, type AtendeSuspensionObservation, type AtendeSuspensionPolicy, type AtendeSuspendDueInput, type AtendeSuspendPolicyInput, type AtendeRetireSuspensionInput } from "@/domain/billing/atende-native-suspension";
 import { fmLocalCivilDate, scheduleVendeDelinquency, type FmApprovedBusinessCalendar } from "@/domain/billing/vende-commercial-policy-v1";
-import { freezeAtendeMigration, type AtendeMigrationInput, type AtendeMigrationOffer, type AtendeMigrationPolicy, type AtendeMigrationPolicyInput, type AtendeMigrationTerms } from "@/domain/billing/atende-native-migration";
+import { buildAtendeMigration,freezeAtendeMigration,type AtendeMigrationInvoice,type AtendeMigrationObservation, type AtendeMigrationInput, type AtendeMigrationOffer, type AtendeMigrationPolicy, type AtendeMigrationPolicyInput, type AtendeMigrationTerms } from "@/domain/billing/atende-native-migration";
 import { buildAtendeCancellation, type AtendeCancellationInput, type AtendeCancellationPolicy, type AtendeCancellationPolicyInput } from "@/domain/billing/atende-native-lifecycle";
 
 export interface AtendeCanonical {
@@ -66,7 +66,7 @@ export interface AtendeSuspendClaim { claim:string; decision:SuspensionDecisionR
 type AtendeSuspendAdmission = {state:string;decisionId:string;commandId:string|null};
 type AtendeSuspendClaimResult = {claim:AtendeSuspendClaim;result?:never}|{claim?:never;result:AtendeSuspendAdmission};
 export interface AtendeOutboxRow {
-  id: string; tenant_id: string; product_id: string; license_id: string; decision_id: string; invoice_id: string | null; operation_kind: "GRANT" | "CANCEL" | "SUSPEND";
+  id: string; tenant_id: string; product_id: string; license_id: string; decision_id: string; invoice_id: string | null; operation_kind: "GRANT" | "CANCEL" | "SUSPEND" | "MIGRATE_PLAN";
   revision: number; body: string; body_sha256: string; state: string; claim_token: string | null;
   lease_until: Date | null; attempts: number; receipt: CommandLicenseResult["receipt"];
   current_projection: CommandLicenseResult["current"] | null; review_required: string | null;
@@ -75,6 +75,9 @@ export interface AtendeOutboxRow {
   last_not_found_at: Date | null; last_not_found_current: CommandLicenseResult["current"] | null;
   last_not_found_proof_revision: number | null;
 }
+export interface AtendeMigrationClaim { claim:string;decision:MigrationDecisionRow;canonical:AtendeCanonical;snapshotHash:string }
+type AtendeMigrationResult={decisionId:string;commandId:string|null;state:string};
+type AtendeMigrationAdmission={claim:AtendeMigrationClaim;result?:never}|{claim?:never;result:AtendeMigrationResult};
 export interface AtendeProofClaim {
   claim: string; decision: GrantDecisionRow; canonical: AtendeCanonical; snapshotHash: string;
 }
@@ -234,7 +237,7 @@ export class PostgresAtendeLicenseRepository {
         WHERE tenant_id=$1 AND product_id=$2 AND subscription_id=$3 AND
           (status='pending' OR period_end>$4 OR (status NOT IN ('cancelled','canceled','refunded') AND NOT EXISTS (
             SELECT 1 FROM fmcc_atende_native_license_decision d WHERE d.tenant_id=fmcc_billing_invoice.tenant_id
-              AND d.product_id=fmcc_billing_invoice.product_id AND d.invoice_id=fmcc_billing_invoice.id AND d.operation_kind='GRANT'
+              AND d.product_id=fmcc_billing_invoice.product_id AND d.invoice_id=fmcc_billing_invoice.id AND d.operation_kind IN ('GRANT','MIGRATE_PLAN')
           ))) LIMIT 1`,[b.tenant_id,b.product_id,b.subscription_id,b.period_end]);
       if(conflict.rowCount)deny("cancellation_invoice_conflict");
     }
@@ -403,7 +406,7 @@ export class PostgresAtendeLicenseRepository {
     const predecessor=(await tx.query<AtendeOutboxRow>(`SELECT * FROM fmcc_atende_native_license_outbox
       WHERE tenant_id=$1 AND product_id=$2 AND license_id=$3 AND revision=$4 AND state<>'superseded' FOR UPDATE`,
       [context.tenantId,productId,b.id,b.last_revision])).rows[0];
-    if(!predecessor||predecessor.operation_kind!=="GRANT"||predecessor.state!=="delivered"||predecessor.review_required||
+    if(!predecessor||!["GRANT","MIGRATE_PLAN"].includes(predecessor.operation_kind)||predecessor.state!=="delivered"||predecessor.review_required||
       predecessor.receipt?.projection_sha256!==b.projection_sha256||!await this.settlementUnchanged(tx,context,predecessor,now,true))
       deny("suspension_predecessor_invalid");
     const invoice:AtendeSuspensionInvoice={scope:snapshot.scope,invoiceId:c.invoice_id,gatewayAccountId:c.gateway_account_id,
@@ -621,6 +624,100 @@ export class PostgresAtendeLicenseRepository {
     });
   }
 
+  private async migrationContext(tx:PoolClient,context:TenantContext,d:MigrationDecisionRow,now:Date){
+    const s=await this.migrationTerms(tx,context,d.product_id,d.terms.input,now);
+    if(nativeFingerprint(s.terms)!==nativeFingerprint(d.terms)||nativeFingerprint(d.terms.input)!==d.input_hash||
+      nativeFingerprint(s.c.source)!==d.source_snapshot_hash||s.b.id!==d.license_id)deny("migration_terms_changed");
+    if(now.toISOString()<d.terms.periodStart)deny("migration_not_due");
+    if(s.c.paid_through&&s.c.paid_through.toISOString()>d.terms.periodEnd)deny("migration_invoice_conflict");
+    const c=await this.canonical(tx,context.tenantId,d.product_id,d.invoice_id,s.b.source_id);
+    canonicalAuthority(c,true);frozenMapping(c,await this.mapping(tx,context.tenantId,d.product_id,d.terms.input.targetMappingId));
+    if(c.subscription_status!=="active"||c.customer_id!==s.b.customer_id||c.customer_binding_id!==s.b.customer_binding_id||
+      c.subscription_id!==s.b.subscription_id||c.local_tenant_id!==s.b.local_tenant_id||c.invoice_period_end?.toISOString()!==d.terms.periodEnd||
+      nativeFingerprint(c.source)!==d.source_snapshot_hash)deny("migration_invoice_denied");
+    const conflicting=await tx.query(`SELECT 1 FROM fmcc_billing_invoice i WHERE i.tenant_id=$1 AND i.product_id=$2 AND i.subscription_id=$3 AND i.id<>$4
+      AND (i.status='pending' OR i.period_end>$5 OR (i.status NOT IN ('cancelled','canceled','refunded') AND NOT EXISTS (
+        SELECT 1 FROM fmcc_atende_native_license_decision q WHERE q.tenant_id=i.tenant_id AND q.product_id=i.product_id AND q.invoice_id=i.id
+        AND q.operation_kind IN ('GRANT','MIGRATE_PLAN')))) LIMIT 1`,[context.tenantId,d.product_id,s.b.subscription_id,d.invoice_id,d.terms.periodStart]);
+    if(conflicting.rowCount)deny("migration_invoice_conflict");
+    const invoice:AtendeMigrationInvoice={scope:s.terms.snapshot.scope,invoiceId:c.invoice_id,gatewayAccountId:c.gateway_account_id,provider:"asaas",environment:"production",
+      paymentId:c.payment_id,providerCustomerRef:c.provider_customer_ref,amountMinor:Number(c.invoice_amount),currency:"BRL",invoiceStatus:c.invoice_status,paymentStatus:c.payment_status,
+      subscriptionStatus:c.subscription_status,periodEnd:d.terms.periodEnd,targetMappingId:d.terms.input.targetMappingId,competingInvoice:false};
+    return {b:s.b,c,invoice,hash:financialFingerprint(c)};
+  }
+  async claimMigration(context:TenantContext,productId:string,decisionId:string,now:Date):Promise<AtendeMigrationAdmission>{
+    return this.tx<AtendeMigrationAdmission>(async tx=>{
+      await this.lock(tx,context.tenantId,productId);
+      const d=await this.decision(tx,context.tenantId,productId,decisionId);
+      if(d.operation_kind!=="MIGRATE_PLAN")deny("migration_decision_required");
+      const out=(await tx.query<AtendeOutboxRow>("SELECT * FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND product_id=$2 AND id=$3 FOR UPDATE",[context.tenantId,productId,d.command_id])).rows[0];
+      if(out)return {result:{decisionId:d.id,commandId:out.id,state:out.state}};
+      if(d.proof_state==="superseded")return {result:{decisionId:d.id,commandId:null,state:"superseded"}};
+      if(d.proof_state==="checking"&&d.proof_claimed_at&&now.getTime()-d.proof_claimed_at.getTime()<ATENDE_LICENSE_LEASE_MS)deny("proof_in_progress");
+      const s=await this.migrationContext(tx,context,d,now),claim=randomUUID();
+      await tx.query("UPDATE fmcc_atende_native_license_decision SET proof_state='checking',proof_outcome=NULL,verified_at=NULL,proof_claim=$4,proof_claimed_at=$5,canonical_snapshot_hash=$6 WHERE tenant_id=$1 AND product_id=$2 AND id=$3",
+        [context.tenantId,productId,d.id,claim,now,s.hash]);
+      await this.audit(tx,context,"migration_readback_started",d.id);
+      return {claim:{claim,decision:d,canonical:s.c,snapshotHash:s.hash}};
+    });
+  }
+  private migrationObservation(i:AtendeMigrationInvoice,id:string,at:string):AtendeMigrationObservation {
+    return {scope:i.scope,invoiceId:i.invoiceId,gatewayAccountId:i.gatewayAccountId,paymentId:i.paymentId,providerCustomerRef:i.providerCustomerRef,
+      amountMinor:i.amountMinor,currency:i.currency,observationId:id,observedAt:at,outcome:"settled_verified"};
+  }
+  async completeMigration(context:TenantContext,claim:AtendeMigrationClaim,outcome:string,now:Date):Promise<AtendeMigrationResult>{
+    return this.tx(async tx=>{
+      await this.lock(tx,context.tenantId,claim.decision.product_id);
+      const d=await this.decision(tx,context.tenantId,claim.decision.product_id,claim.decision.id);
+      if(d.operation_kind!=="MIGRATE_PLAN"||d.proof_claim!==claim.claim||d.canonical_snapshot_hash!==claim.snapshotHash||d.proof_state!=="checking"||
+        !d.proof_claimed_at||now<d.proof_claimed_at||now.getTime()-d.proof_claimed_at.getTime()>=ATENDE_LICENSE_LEASE_MS)deny("proof_claim_lost");
+      let s:Awaited<ReturnType<PostgresAtendeLicenseRepository["migrationContext"]>>|null=null;
+      try{s=await this.migrationContext(tx,context,d,now);if(s.hash!==claim.snapshotHash)s=null;}catch{s=null;}
+      const observed=s?outcome:"canonical_changed";
+      await tx.query(`INSERT INTO fmcc_audit_event(id,tenant_id,actor_id,actor_type,action,resource_type,resource_id,result,correlation_id,metadata,occurred_at)
+        VALUES($1,$2,$3,'user','atende.license.migration_observed','atende_license_decision',$4,$5,$6,$7,$8)`,
+        [claim.claim,context.tenantId,context.userId,d.id,observed==="settled_verified"?"success":"failure",context.correlationId,
+          {productId:d.product_id,invoiceId:d.invoice_id,snapshotSha256:claim.snapshotHash,outcome:observed,verifiedAt:now.toISOString()},now]);
+      if(!s||observed!=="settled_verified"){
+        await tx.query("UPDATE fmcc_atende_native_license_decision SET proof_state='needs_attention',proof_outcome=$4,proof_claim=NULL WHERE tenant_id=$1 AND product_id=$2 AND id=$3",[context.tenantId,d.product_id,d.id,observed]);
+        return {decisionId:d.id,commandId:null,state:"needs_attention"};
+      }
+      const request=buildAtendeMigration(d.terms,s.invoice,this.migrationObservation(s.invoice,claim.claim,now.toISOString()),{commandId:d.command_id,decisionId:d.id},now);
+      const body=commandLicenseCanonicalJson(request);
+      await tx.query(`INSERT INTO fmcc_atende_native_license_outbox(id,tenant_id,product_id,license_id,decision_id,invoice_id,operation_kind,revision,body,body_sha256)
+        VALUES($1,$2,$3,$4,$5,$6,'MIGRATE_PLAN',$7,$8,$9)`,[d.command_id,context.tenantId,d.product_id,d.license_id,d.id,d.invoice_id,request.revision,body,commandLicenseSha256(body)]);
+      await tx.query("UPDATE fmcc_atende_native_license_decision SET proof_state='verified',proof_outcome='settled_verified',verified_at=$4,proof_claim=NULL,proof_revision=proof_revision+1 WHERE tenant_id=$1 AND product_id=$2 AND id=$3",
+        [context.tenantId,d.product_id,d.id,now]);
+      await this.audit(tx,context,"migration_enqueued",d.command_id);
+      return {decisionId:d.id,commandId:d.command_id,state:"pending"};
+    });
+  }
+  private async migrationAuthority(tx:PoolClient,context:TenantContext,o:AtendeOutboxRow,d:MigrationDecisionRow,now:Date,mutation:boolean){
+    const b=await this.binding(tx,context.tenantId,o.product_id,o.license_id);
+    const c=await this.canonical(tx,context.tenantId,o.product_id,d.invoice_id,b.source_id);
+    canonicalAuthority(c,false,true);
+    const req=parseCommandLicenseTransitionBody(Buffer.from(o.body)),obs=req.financial_reference;
+    const terms=d.terms;
+    if(o.operation_kind!=="MIGRATE_PLAN"||req.action!=="MIGRATE_PLAN"||o.invoice_id!==d.invoice_id||d.license_id!==b.id||
+      !obs||obs.kind!=="settled_verified"||obs.invoice_id!==d.invoice_id||req.decision_id!==d.id||req.command_id!==o.id||req.license_id!==b.id||
+      req.revision!==o.revision||req.expected_revision!==terms.snapshot.revision||req.expected_projection_sha256!==terms.snapshot.projectionHash||
+      !sameCommandLicenseScope(req.scope,terms.snapshot.scope)||req.scope.command_tenant_id!==context.tenantId||req.scope.command_product_id!==o.product_id||
+      b.source_id!==c.source.id||b.customer_id!==c.customer_id||b.subscription_id!==c.subscription_id||b.customer_binding_id!==c.customer_binding_id||
+      b.local_tenant_id!==c.local_tenant_id||nativeFingerprint(c.source)!==d.source_snapshot_hash||nativeFingerprint(terms.input)!==d.input_hash||
+      nativeFingerprint(req.plan_binding)!==nativeFingerprint(terms.target.planBinding)||req.period_start!==terms.periodStart||req.period_end!==terms.periodEnd||
+      commandLicenseSha256(o.body)!==o.body_sha256)deny("scope_changed");
+    if(mutation){
+      const s=await this.migrationContext(tx,context,d,now);
+      if(d.proof_state!=="verified"||d.proof_outcome!=="settled_verified"||!d.verified_at||obs.observed_at!==d.verified_at.toISOString()||
+        s.hash!==d.canonical_snapshot_hash)deny("migration_authority_changed");
+      const evidence=await tx.query("SELECT 1 FROM fmcc_audit_event WHERE id=$1 AND tenant_id=$2 AND resource_id=$3 AND action='atende.license.migration_observed' AND result='success' AND metadata->>'snapshotSha256'=$4",[obs.observation_id,context.tenantId,d.id,s.hash]);
+      if(evidence.rowCount!==1)deny("migration_financial_evidence_denied");
+      const expected=buildAtendeMigration(terms,s.invoice,this.migrationObservation(s.invoice,obs.observation_id,obs.observed_at),{commandId:o.id,decisionId:d.id},now);
+      if(commandLicenseCanonicalJson(expected)!==o.body)deny("migration_authority_changed");
+    }
+    return {source:c.source,b,c};
+  }
+
   async publishMapping(context: TenantContext, productId: string, input: AtendeMappingInput): Promise<MappingRow> {
     return this.tx(async tx => {
       await this.lock(tx, context.tenantId, productId);
@@ -661,6 +758,8 @@ export class PostgresAtendeLicenseRepository {
         if (prior.product_id !== productId || prior.operation_kind !== "GRANT" || prior.input_hash !== inputHash) deny("operation_conflict");
         return prior;
       }
+      const reserved=await tx.query("SELECT 1 FROM fmcc_atende_native_license_decision WHERE tenant_id=$1 AND product_id=$2 AND invoice_id=$3 AND operation_kind='MIGRATE_PLAN' LIMIT 1",[context.tenantId,productId,input.invoiceId]);
+      if(reserved.rowCount)deny("migration_invoice_reserved");
       const c = await this.canonical(tx, context.tenantId, productId, input.invoiceId, input.sourceId);
       canonicalAuthority(c, false);
       if (input.providerCustomerRef !== c.provider_customer_ref) deny("canonical_payer_mismatch");
@@ -784,7 +883,7 @@ export class PostgresAtendeLicenseRepository {
     const d = await this.decision(tx, context.tenantId, o.product_id, o.decision_id);
     if (d.operation_kind === "SUSPEND") return (await this.suspensionAuthority(tx,context,o,d,now,mutation)).source;
     if (d.operation_kind === "CANCEL") return (await this.cancellationAuthority(tx,context,o,d,now,mutation)).source;
-    if(d.operation_kind==="MIGRATE_PLAN")deny("migration_delivery_not_enabled");
+    if(d.operation_kind==="MIGRATE_PLAN")return (await this.migrationAuthority(tx,context,o,d,now,mutation)).source;
     if(o.operation_kind!=="GRANT"||o.invoice_id!==d.invoice_id)deny("scope_changed");
     const c = await this.canonical(tx, context.tenantId, o.product_id, d.invoice_id, d.terms.sourceId);
     // Historical receipt queries retain current source/scope authorization, but do not require
@@ -822,7 +921,16 @@ export class PostgresAtendeLicenseRepository {
           o.receipt?.projection_sha256===historical.b.projection_sha256)return true;
         await this.cancellationAuthority(tx,context,o,d,now,true);return true;
       }
-      if(d.operation_kind==="MIGRATE_PLAN")return false;
+      if(d.operation_kind==="MIGRATE_PLAN"){
+        const h=await this.migrationAuthority(tx,context,o,d,now,false);
+        if(h.b.last_revision>=o.revision&&o.receipt){
+          return d.proof_state==="verified"&&d.proof_outcome==="settled_verified"&&h.c.invoice_status==="paid"&&h.c.payment_status==="received"&&
+            (financialFingerprint(h.c)===d.canonical_snapshot_hash||
+              (["past_due","cancelled"].includes(h.c.subscription_status)&&financialFingerprint({...h.c,subscription_status:"active"})===d.canonical_snapshot_hash))&&
+            (h.b.last_revision>o.revision||(h.b.mapping_id===d.terms.input.targetMappingId&&h.b.projection_sha256===o.receipt.projection_sha256));
+        }
+        await this.migrationAuthority(tx,context,o,d,now,true);return true;
+      }
       if(o.operation_kind!=="GRANT"||o.invoice_id!==d.invoice_id)return false;
       const c = await this.canonical(tx, context.tenantId, o.product_id, d.invoice_id, d.terms.sourceId);
       const binding=await this.binding(tx,context.tenantId,o.product_id,o.license_id);
@@ -837,13 +945,15 @@ export class PostgresAtendeLicenseRepository {
         snapshotMatches;
     } catch { return false; }
   }
-  async claimDelivery(context: TenantContext, productId: string, commandId: string, kind: CommandLicenseKind, now: Date, retryExact = false, allowCancellation = false, allowSuspension = false): Promise<AtendeDeliveryClaim> {
+  async claimDelivery(context: TenantContext, productId: string, commandId: string, kind: CommandLicenseKind, now: Date, retryExact = false, allowCancellation = false, allowSuspension = false, allowMigration = false): Promise<AtendeDeliveryClaim> {
     return this.tx(async tx => {
       await this.lock(tx, context.tenantId, productId);
       const o = (await tx.query<AtendeOutboxRow>("SELECT * FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND product_id=$2 AND id=$3 FOR UPDATE", [context.tenantId, productId, commandId])).rows[0];
       if (!o) deny("command_missing");
       if(kind==="apply"&&o.operation_kind==="CANCEL"&&!allowCancellation)deny("cancellation_disabled",503);
       if(kind==="apply"&&o.operation_kind==="SUSPEND"&&!allowSuspension)deny("suspension_disabled",503);
+      if(kind==="apply"&&o.operation_kind==="MIGRATE_PLAN"&&!allowMigration)deny("migration_disabled",503);
+      if(retryExact&&o.operation_kind==="MIGRATE_PLAN")deny("migration_reconciliation_required");
       if(retryExact&&o.operation_kind==="SUSPEND")deny("suspension_reconciliation_required");
       if (o.state === "processing" && o.lease_until && o.lease_until > now) deny("delivery_in_progress");
       if (o.state === "processing") {
@@ -930,11 +1040,11 @@ export class PostgresAtendeLicenseRepository {
       // A late authenticated receipt is evaluated against its own application
       // instant, not the readback time. Current finance and scope are still rechecked.
       const applied=result?.receipt;
-      const suspensionReceipt=o.operation_kind==="SUSPEND"&&applied&&applied.command_id===o.id&&applied.body_sha256===o.body_sha256&&
+      const suspensionReceipt=["SUSPEND","MIGRATE_PLAN"].includes(o.operation_kind)&&applied&&applied.command_id===o.id&&applied.body_sha256===o.body_sha256&&
         applied.license_id===o.license_id&&applied.revision===o.revision&&sameCommandLicenseScope(applied.scope,claim.apply.scope)&&
         Number.isFinite(Date.parse(applied.applied_at))&&Date.parse(applied.applied_at)<=now.getTime();
       let authorized = await this.settlementUnchanged(tx, context, o, suspensionReceipt&&applied?new Date(applied.applied_at):now);
-      if(o.operation_kind==="SUSPEND"&&applied&&!suspensionReceipt)authorized=false;
+      if(["SUSPEND","MIGRATE_PLAN"].includes(o.operation_kind)&&applied&&!suspensionReceipt)authorized=false;
       try {
         await this.currentAuthority(tx, context, o, now, false);
         if (claim.apply.schema_version === COMMAND_LICENSE_RENEW_SCHEMA) {
@@ -969,6 +1079,19 @@ export class PostgresAtendeLicenseRepository {
       if (b.last_revision === claim.apply.expected_revision && consistent && result.current.revision === o.revision) {
         const cancellation=claim.apply.schema_version===COMMAND_LICENSE_TRANSITION_SCHEMA && claim.apply.action==="CANCEL";
         const suspension=claim.apply.schema_version===COMMAND_LICENSE_TRANSITION_SCHEMA && claim.apply.action==="SUSPEND";
+        const migration=claim.apply.schema_version===COMMAND_LICENSE_TRANSITION_SCHEMA&&claim.apply.action==="MIGRATE_PLAN";
+        if(migration&&!authorized){
+          await tx.query("UPDATE fmcc_atende_native_license_binding SET review_required=$3 WHERE tenant_id=$1 AND id=$2",[context.tenantId,b.id,review]);
+          await this.audit(tx,context,"migration_receipt_requires_review",o.id);
+          return {commandId:o.id,state:"delivered",reviewRequired:review};
+        }
+        if(migration){
+          const changed=await tx.query(`UPDATE fmcc_billing_subscription SET plan_code=$5,paid_through=$6 WHERE tenant_id=$1 AND product_id=$2 AND id=$3 AND customer_id=$4
+            AND status='active' AND (paid_through IS NULL OR paid_through<=$6) AND plan_code=$7`,
+            [context.tenantId,b.product_id,b.subscription_id,b.customer_id,claim.apply.plan_binding.commercial_plan_code,claim.apply.period_end,
+              (await this.mapping(tx,context.tenantId,b.product_id,b.mapping_id)).plan_code]);
+          if(changed.rowCount!==1)deny("migration_authority_changed");
+        }
         if(suspension&&authorized){
           const changed=await tx.query("UPDATE fmcc_billing_subscription SET status='past_due' WHERE tenant_id=$1 AND id=$2 AND product_id=$3 AND customer_id=$4 AND status IN ('active','past_due')",[context.tenantId,b.subscription_id,b.product_id,b.customer_id]);
           if(changed.rowCount!==1)deny("suspension_authority_changed");
@@ -978,8 +1101,8 @@ export class PostgresAtendeLicenseRepository {
             [context.tenantId,b.subscription_id,b.product_id,b.customer_id]);
           if(changed.rowCount!==1)deny("cancellation_authority_changed");
         }
-        await tx.query("UPDATE fmcc_atende_native_license_binding SET last_revision=$3,projection_sha256=$4,period_start=$5,period_end=$6,review_required=$7,lifecycle_status=$9 WHERE tenant_id=$1 AND id=$2 AND last_revision=$8",
-          [context.tenantId, b.id, o.revision, receipt.projection_sha256, claim.apply.period_start, claim.apply.period_end, review, claim.apply.expected_revision,cancellation?"CANCELLED":suspension?"PAST_DUE":b.lifecycle_status]);
+        await tx.query("UPDATE fmcc_atende_native_license_binding SET last_revision=$3,projection_sha256=$4,period_start=$5,period_end=$6,review_required=$7,lifecycle_status=$9,mapping_id=$10 WHERE tenant_id=$1 AND id=$2 AND last_revision=$8",
+          [context.tenantId, b.id, o.revision, receipt.projection_sha256, claim.apply.period_start, claim.apply.period_end, review, claim.apply.expected_revision,cancellation?"CANCELLED":suspension?"PAST_DUE":b.lifecycle_status,migration?claim.apply.plan_binding.mapping_id:b.mapping_id]);
       } else if (review) await tx.query("UPDATE fmcc_atende_native_license_binding SET review_required=$3 WHERE tenant_id=$1 AND id=$2", [context.tenantId, b.id, review]);
       await this.audit(tx, context, "application_receipt_recorded", o.id);
       if (review) await this.audit(tx, context, "compensation_review_required", o.id);
@@ -1004,9 +1127,9 @@ export class PostgresAtendeLicenseRepository {
       WHERE tenant_id=$1 AND product_id=$2 AND id=$3`, [tenant, product, command])).rows[0];
     return row && ["blocked", "delivered", "pending"].includes(row.state) ? row.state : "unknown";
   }
-  async pending(tenant: string, limit = 10, now = new Date(), allowCancellation = false, allowSuspension = false): Promise<{ id: string; productId: string }[]> {
+  async pending(tenant: string, limit = 10, now = new Date(), allowCancellation = false, allowSuspension = false, allowMigration = false): Promise<{ id: string; productId: string }[]> {
     const rows = await this.pool.query<{ id: string; productId: string }>(`SELECT id,product_id AS "productId"
-      FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND state='pending' AND (next_apply_at IS NULL OR next_apply_at<=$3) AND (operation_kind='GRANT' OR (operation_kind='CANCEL' AND $4::boolean) OR (operation_kind='SUSPEND' AND $5::boolean)) ORDER BY created_at LIMIT $2`, [tenant, Math.min(10, Math.max(1, limit)),now,allowCancellation,allowSuspension]);
+      FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND state='pending' AND (next_apply_at IS NULL OR next_apply_at<=$3) AND (operation_kind='GRANT' OR (operation_kind='CANCEL' AND $4::boolean) OR (operation_kind='SUSPEND' AND $5::boolean) OR (operation_kind='MIGRATE_PLAN' AND $6::boolean)) ORDER BY created_at LIMIT $2`, [tenant, Math.min(10, Math.max(1, limit)),now,allowCancellation,allowSuspension,allowMigration]);
     return rows.rows;
   }
   /** C06: bounded recovery of uncertain outcomes, never a new apply. Selection
@@ -1053,7 +1176,7 @@ export class PostgresAtendeLicenseRepository {
           if (request.scope.command_tenant_id !== context.tenantId || request.scope.command_product_id !== productId ||
             request.command_id !== row.id || request.license_id !== row.license_id || request.revision !== row.revision ||
             (request.schema_version===COMMAND_LICENSE_TRANSITION_SCHEMA
-              ? request.action!==row.operation_kind||!["CANCEL","SUSPEND"].includes(row.operation_kind)||request.decision_id!==row.decision_id||
+              ? request.action!==row.operation_kind||!["CANCEL","SUSPEND","MIGRATE_PLAN"].includes(row.operation_kind)||request.decision_id!==row.decision_id||
                 (request.action==="CANCEL"?row.invoice_id!==null:request.financial_reference?.invoice_id!==row.invoice_id)
               : row.operation_kind!=="GRANT"||request.settlement_reference.invoice_id !== row.invoice_id || request.settlement_reference.decision_id !== row.decision_id))
             deny("outbox_integrity_invalid", 503);
@@ -1064,7 +1187,7 @@ export class PostgresAtendeLicenseRepository {
           adoptionReference: request.schema_version===COMMAND_LICENSE_TRANSITION_SCHEMA || request.adoption_reference === null ? null : { ...request.adoption_reference },
         };
         const safe = { ...row }; delete safe.body;
-        return { ...safe, receiverHandoff, ...(request.schema_version===COMMAND_LICENSE_TRANSITION_SCHEMA?{lifecycleAction:request.action,effectiveAt:request.effective_at}:{}) };
+        return { ...safe, receiverHandoff, ...(request.schema_version===COMMAND_LICENSE_TRANSITION_SCHEMA?{lifecycleAction:request.action,effectiveAt:request.effective_at,...(request.action==="MIGRATE_PLAN"?{financialObservedAt:request.financial_reference?.observed_at}: {})}:{}) };
       });
       const cancellations=(await client.query(`SELECT id,license_id,command_id,terms,created_at FROM fmcc_atende_native_license_decision
         WHERE tenant_id=$1 AND product_id=$2 AND operation_kind='CANCEL' ORDER BY created_at DESC,id DESC LIMIT 101`,[context.tenantId,productId])).rows;

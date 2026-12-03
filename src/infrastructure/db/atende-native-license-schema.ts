@@ -78,7 +78,7 @@ export const atendeNativeLicenseOutbox = pgTable("fmcc_atende_native_license_out
   uniqueIndex("fmcc_atende_native_outbox_revision_uq").on(t.tenantId, t.licenseId, t.revision).where(sql`${t.state}<>'superseded'`),
   foreignKey({ name: "fmcc_atende_native_outbox_decision_fk", columns: [t.tenantId, t.productId, t.decisionId], foreignColumns: [atendeNativeLicenseDecisions.tenantId, atendeNativeLicenseDecisions.productId, atendeNativeLicenseDecisions.id] }),
   index("fmcc_atende_native_outbox_claim_idx").on(t.tenantId, t.state, t.createdAt),
-  check("fmcc_atende_native_outbox_kind_ck", sql`(${t.operationKind} in ('GRANT','SUSPEND') AND ${t.invoiceId} IS NOT NULL) OR (${t.operationKind}='CANCEL' AND ${t.invoiceId} IS NULL)`),
+  check("fmcc_atende_native_outbox_kind_ck", sql`(${t.operationKind} in ('GRANT','SUSPEND','MIGRATE_PLAN') AND ${t.invoiceId} IS NOT NULL) OR (${t.operationKind}='CANCEL' AND ${t.invoiceId} IS NULL)`),
   check("fmcc_atende_native_outbox_retired_ck",sql`${t.state}<>'superseded' OR (${t.operationKind}='SUSPEND' AND (${t.attempts}=0 OR ${t.fence} IS NOT NULL) AND ${t.receipt} IS NULL AND ${t.claimToken} IS NULL AND ${t.leaseUntil} IS NULL)`),
   check("fmcc_atende_native_outbox_state_ck", sql`${t.state} in ('pending','processing','unknown','delivered','blocked','superseded')`),
   check("fmcc_atende_native_outbox_revision_ck", sql`${t.revision}>0 AND ${t.attempts}=${t.applyAttempts}+${t.readbackAttempts}+${t.fenceAttempts} AND ${t.applyAttempts}>=0 AND ${t.applyAttempts}<=3 AND ${t.readbackAttempts}>=0 AND ${t.readbackAttempts}<=12 AND ${t.fenceAttempts}>=0 AND ${t.fenceAttempts}<=12`),
