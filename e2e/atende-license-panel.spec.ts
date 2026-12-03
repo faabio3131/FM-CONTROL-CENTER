@@ -404,9 +404,9 @@ test("C06 MIGRATE_PLAN protege aprovação, operação idempotente, liquidação
   }});
   const section=page.getByRole("region",{name:"Migração governada de plano"});
   await section.getByLabel("Licença para migração").selectOption(licenseId);
-  await section.getByLabel("Oferta de destino").selectOption(target);
+  await section.getByRole("combobox",{name:"Oferta de destino",exact:true}).selectOption(target);
   await section.getByLabel("Identificador da política de migração").fill("native_migration");
-  await section.getByLabel("Autorizar oferta de destino").check();
+  await section.getByRole("checkbox",{name:"Autorizar oferta de destino",exact:true}).check();
   await section.getByLabel("Referência de aprovação da migração").fill("approval:destination");
   const confirm=async()=>{await section.getByLabel("Senha FM para migração").fill("test-only-password");
     await section.getByRole("button",{name:"Confirmar operação de migração"}).click();};
