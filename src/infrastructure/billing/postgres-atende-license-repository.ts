@@ -1214,11 +1214,21 @@ export class PostgresAtendeLicenseRepository {
         snapshotMatches;
     } catch { return false; }
   }
+  private async assertWorkerJobWindow(tx:PoolClient,context:TenantContext,o:AtendeOutboxRow,now:Date){
+    if(context.userId!=="system-atende-license-worker")return;
+    const j=(await tx.query<LifecycleJobRow>(`SELECT j.* FROM fmcc_atende_native_lifecycle_job j
+      JOIN fmcc_atende_native_license_decision d ON d.tenant_id=j.tenant_id AND d.product_id=j.product_id AND d.license_id=j.license_id
+      WHERE j.tenant_id=$1 AND j.product_id=$2 AND j.license_id=$3 AND d.id=$4
+      AND (j.command_id=$5 OR j.input#>>'{operation,decisionId}'=d.id::text OR j.input#>>'{operation,input,operationId}'=d.operation_id::text)
+      ORDER BY j.created_at DESC,j.id DESC LIMIT 1 FOR UPDATE OF j`,[context.tenantId,o.product_id,o.license_id,o.decision_id,o.id])).rows[0];
+    if(j&&(j.state!=="admitted"||j.run_at>now||j.expires_at<=now||nativeFingerprint(parseLifecycleJob(j.input))!==j.input_sha256))deny("lifecycle_job_window_expired");
+  }
   async claimDelivery(context: TenantContext, productId: string, commandId: string, kind: CommandLicenseKind, now: Date, retryExact = false, allowCancellation = false, allowSuspension = false, allowMigration = false, allowRestoration = false): Promise<AtendeDeliveryClaim> {
     return this.tx(async tx => {
       await this.lock(tx, context.tenantId, productId);
       const o = (await tx.query<AtendeOutboxRow>("SELECT * FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND product_id=$2 AND id=$3 FOR UPDATE", [context.tenantId, productId, commandId])).rows[0];
       if (!o) deny("command_missing");
+      if(kind==="apply")await this.assertWorkerJobWindow(tx,context,o,now);
       if(kind==="apply"&&o.operation_kind==="CANCEL"&&!allowCancellation)deny("cancellation_disabled",503);
       if(kind==="apply"&&o.operation_kind==="SUSPEND"&&!allowSuspension)deny("suspension_disabled",503);
       if(kind==="apply"&&["REACTIVATE","REFUND_REVOKE"].includes(o.operation_kind)&&!allowRestoration)deny("restoration_disabled",503);
@@ -1282,6 +1292,7 @@ export class PostgresAtendeLicenseRepository {
       await this.lock(tx, context.tenantId, claim.outbox.product_id);
       const o = (await tx.query<AtendeOutboxRow>("SELECT * FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND id=$2 FOR UPDATE", [context.tenantId, claim.outbox.id])).rows[0];
       if (!o || o.claim_token !== claim.claim || o.state !== "processing" || !o.lease_until || o.lease_until <= now) deny("delivery_claim_lost");
+      if(claim.kind==="apply"&&!postIO)await this.assertWorkerJobWindow(tx,context,o,now);
       await this.currentAuthority(tx, context, o, now, claim.kind === "apply" && !postIO);
     });
   }

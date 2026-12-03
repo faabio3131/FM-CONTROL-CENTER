@@ -118,6 +118,28 @@ describe("Atende C04 native authority — real isolated PostgreSQL", () => {
     expect((await pool.query("SELECT count(*)::int n FROM fmcc_billing_invoice WHERE tenant_id=$1 AND subscription_id=$2",[tenant,f.subscriptionId])).rows[0].n).toBe(1);
     expect(await repository.recoveryPending(tenant,current)).toEqual([]);
   });
+  it("C06 blocks worker delivery outside the admitted schedule window",async()=>{
+    const f=await fixture();await pool.query("UPDATE fmcc_billing_invoice SET period_end='2027-01-01T00:00:00Z' WHERE id=$1",[f.invoiceId]);
+    const initial=await queued(f);await service().dispatch(context,proof,productId,initial.commandId);
+    const b=(await pool.query("SELECT id FROM fmcc_atende_native_license_binding WHERE tenant_id=$1 AND subscription_id=$2",[tenant,f.subscriptionId])).rows[0];
+    let current=new Date(now);
+    const svc=new AtendeNativeLicenseService(repository,{read:async()=>"reversed_verified"},delivering,()=>current,
+      {...env,FMCC_ATENDEVENDEIA_RESTORATION_ENABLED:"true",FMCC_ATENDEVENDEIA_LIFECYCLE_JOBS_ENABLED:"true",FMCC_ATENDEVENDEIA_LIFECYCLE_RECOVERY_ENABLED:"true"});
+    const auth=()=>({userId:context.userId,verifiedAt:current});
+    const policy=await svc.publishRestorationPolicy(context,auth(),productId,{action:"REFUND_REVOKE",licenseId:b.id,policyId:"refund_window",expectedVersion:0,enabled:true,approvalReference:"approval:policy"});
+    await pool.query("UPDATE fmcc_billing_invoice SET status='refunded' WHERE id=$1",[f.invoiceId]);
+    await pool.query("UPDATE fmcc_billing_provider_payment SET status='refunded' WHERE invoice_id=$1",[f.invoiceId]);
+    const input={operationId:randomUUID(),licenseId:b.id,runAt:current.toISOString(),expiresAt:new Date(current.getTime()+1000).toISOString(),approvalReference:"approval:recovery",
+      operation:{kind:"RESTORATION",input:{action:"REFUND_REVOKE",operationId:randomUUID(),licenseId:b.id,invoiceId:f.invoiceId,expectedRevision:1,policyId:policy.policy_id,policyVersion:policy.version,approvalReference:"approval:refund",consentReference:null}}};
+    await svc.scheduleLifecycleJob(context,auth(),productId,input);const job=await repository.claimLifecycleJob(context,current);expect(job?.id).toBe(input.operationId);
+    const q=await svc.requestRestoration(context,auth(),productId,input.operation.input);
+    await repository.finishLifecycleJob(context,job!,current,null);
+    current=new Date(input.expiresAt);
+    const worker={...context,userId:"system-atende-license-worker"};
+    await expect(repository.claimDelivery(worker,productId,q.commandId!,"apply",current,false,false,false,false,true)).rejects.toThrow("lifecycle_job_window_expired");
+    expect((await outbox(q.commandId!)).attempts).toBe(0);
+    await svc.retireRestoration(context,auth(),productId,{decisionId:q.decisionId,licenseId:b.id,action:"REFUND_REVOKE",approvalReference:"approval:retire-expired"});
+  });
   it("C06 lets FM withdraw automatic recovery without changing an admitted command or reissuing it",async()=>{
     const f=await fixture();await pool.query("UPDATE fmcc_billing_invoice SET period_end='2027-01-01T00:00:00Z' WHERE id=$1",[f.invoiceId]);
     const initial=await queued(f);await service().dispatch(context,proof,productId,initial.commandId);
