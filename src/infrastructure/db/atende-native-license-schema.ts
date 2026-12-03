@@ -51,13 +51,13 @@ export const atendeNativeLicenseDecisions = pgTable("fmcc_atende_native_license_
 }, t => [
   uniqueIndex("fmcc_atende_native_decision_scope_uq").on(t.tenantId, t.productId, t.id),
   uniqueIndex("fmcc_atende_native_decision_invoice_uq").on(t.tenantId, t.invoiceId,t.operationKind).where(sql`${t.proofState}<>'superseded'`),
-  uniqueIndex("fmcc_atende_paid_decision_invoice_uq").on(t.tenantId,t.invoiceId).where(sql`${t.operationKind} IN ('GRANT','MIGRATE_PLAN') AND ${t.proofState}<>'superseded'`),
+  uniqueIndex("fmcc_atende_paid_decision_invoice_uq").on(t.tenantId,t.invoiceId).where(sql`${t.operationKind} IN ('GRANT','MIGRATE_PLAN','REACTIVATE') AND ${t.proofState}<>'superseded'`),
   uniqueIndex("fmcc_atende_native_decision_operation_uq").on(t.tenantId, t.operationId),
   uniqueIndex("fmcc_atende_native_decision_command_uq").on(t.tenantId, t.commandId),
   foreignKey({ name: "fmcc_atende_native_decision_license_fk", columns: [t.tenantId, t.productId, t.licenseId], foreignColumns: [atendeNativeLicenseBindings.tenantId, atendeNativeLicenseBindings.productId, atendeNativeLicenseBindings.id] }),
   foreignKey({ name: "fmcc_atende_native_decision_invoice_fk", columns: [t.tenantId, t.invoiceId], foreignColumns: [billingInvoices.tenantId, billingInvoices.id] }),
-  check("fmcc_atende_native_decision_kind_ck", sql`(${t.operationKind} in ('GRANT','SUSPEND','MIGRATE_PLAN') AND ${t.invoiceId} IS NOT NULL) OR (${t.operationKind}='CANCEL' AND ${t.invoiceId} IS NULL)`),
-  check("fmcc_atende_native_decision_retired_ck",sql`${t.proofState}<>'superseded' OR (${t.operationKind} IN ('SUSPEND','MIGRATE_PLAN') AND ${t.proofClaim} IS NULL)`),
+  check("fmcc_atende_native_decision_kind_ck", sql`(${t.operationKind} in ('GRANT','SUSPEND','MIGRATE_PLAN','REACTIVATE','REFUND_REVOKE') AND ${t.invoiceId} IS NOT NULL) OR (${t.operationKind}='CANCEL' AND ${t.invoiceId} IS NULL)`),
+  check("fmcc_atende_native_decision_retired_ck",sql`${t.proofState}<>'superseded' OR (${t.operationKind} IN ('SUSPEND','MIGRATE_PLAN','REACTIVATE','REFUND_REVOKE') AND ${t.proofClaim} IS NULL)`),
   check("fmcc_atende_native_decision_state_ck", sql`${t.proofState} in ('prepared','checking','verified','needs_attention','superseded')`),
 ]);
 export const atendeNativeLicenseOutbox = pgTable("fmcc_atende_native_license_outbox", {
@@ -76,15 +76,15 @@ export const atendeNativeLicenseOutbox = pgTable("fmcc_atende_native_license_out
   deliveredAt: timestamp("delivered_at", { withTimezone: true }),
 }, t => [
   uniqueIndex("fmcc_atende_native_outbox_invoice_uq").on(t.tenantId, t.invoiceId,t.operationKind).where(sql`${t.state}<>'superseded'`),
-  uniqueIndex("fmcc_atende_paid_outbox_invoice_uq").on(t.tenantId,t.invoiceId).where(sql`${t.operationKind} IN ('GRANT','MIGRATE_PLAN') AND ${t.state}<>'superseded'`),
+  uniqueIndex("fmcc_atende_paid_outbox_invoice_uq").on(t.tenantId,t.invoiceId).where(sql`${t.operationKind} IN ('GRANT','MIGRATE_PLAN','REACTIVATE') AND ${t.state}<>'superseded'`),
   uniqueIndex("fmcc_atende_native_outbox_revision_uq").on(t.tenantId, t.licenseId, t.revision).where(sql`${t.state}<>'superseded'`),
   foreignKey({ name: "fmcc_atende_native_outbox_decision_fk", columns: [t.tenantId, t.productId, t.decisionId], foreignColumns: [atendeNativeLicenseDecisions.tenantId, atendeNativeLicenseDecisions.productId, atendeNativeLicenseDecisions.id] }),
   index("fmcc_atende_native_outbox_claim_idx").on(t.tenantId, t.state, t.createdAt),
-  check("fmcc_atende_native_outbox_kind_ck", sql`(${t.operationKind} in ('GRANT','SUSPEND','MIGRATE_PLAN') AND ${t.invoiceId} IS NOT NULL) OR (${t.operationKind}='CANCEL' AND ${t.invoiceId} IS NULL)`),
-  check("fmcc_atende_native_outbox_retired_ck",sql`${t.state}<>'superseded' OR (${t.operationKind} IN ('SUSPEND','MIGRATE_PLAN') AND (${t.attempts}=0 OR ${t.fence} IS NOT NULL) AND ${t.receipt} IS NULL AND ${t.claimToken} IS NULL AND ${t.leaseUntil} IS NULL)`),
+  check("fmcc_atende_native_outbox_kind_ck", sql`(${t.operationKind} in ('GRANT','SUSPEND','MIGRATE_PLAN','REACTIVATE','REFUND_REVOKE') AND ${t.invoiceId} IS NOT NULL) OR (${t.operationKind}='CANCEL' AND ${t.invoiceId} IS NULL)`),
+  check("fmcc_atende_native_outbox_retired_ck",sql`${t.state}<>'superseded' OR (${t.operationKind} IN ('SUSPEND','MIGRATE_PLAN','REACTIVATE','REFUND_REVOKE') AND (${t.attempts}=0 OR ${t.fence} IS NOT NULL) AND ${t.receipt} IS NULL AND ${t.claimToken} IS NULL AND ${t.leaseUntil} IS NULL)`),
   check("fmcc_atende_native_outbox_state_ck", sql`${t.state} in ('pending','processing','unknown','delivered','blocked','superseded')`),
   check("fmcc_atende_native_outbox_revision_ck", sql`${t.revision}>0 AND ${t.attempts}=${t.applyAttempts}+${t.readbackAttempts}+${t.fenceAttempts} AND ${t.applyAttempts}>=0 AND ${t.applyAttempts}<=3 AND ${t.readbackAttempts}>=0 AND ${t.readbackAttempts}<=12 AND ${t.fenceAttempts}>=0 AND ${t.fenceAttempts}<=12`),
-  check("fmcc_atende_native_outbox_fence_ck",sql`${t.fence} IS NULL OR (${t.state}='superseded' AND ${t.operationKind} IN ('SUSPEND','MIGRATE_PLAN') AND ${t.applyAttempts}>0 AND ${t.fenceAttempts}>0 AND ${t.receipt} IS NULL)`),
+  check("fmcc_atende_native_outbox_fence_ck",sql`${t.fence} IS NULL OR (${t.state}='superseded' AND ${t.operationKind} IN ('SUSPEND','MIGRATE_PLAN','REACTIVATE','REFUND_REVOKE') AND ${t.applyAttempts}>0 AND ${t.fenceAttempts}>0 AND ${t.receipt} IS NULL)`),
 ]);
 
 /** Explicit versioned per-license policy; no inherited or default cancellation. */
@@ -151,4 +151,17 @@ export const atendeNativeMigrationPolicies=pgTable("fmcc_atende_native_migration
     foreignColumns:[atendeNativeLicenseMappings.tenantId,atendeNativeLicenseMappings.productId,atendeNativeLicenseMappings.id]}),
   check("fmcc_atende_migrate_policy_version_ck",sql`${t.version}>0`),
   check("fmcc_atende_migrate_policy_target_ck",sql`${t.sourceMappingId}<>${t.targetMappingId} AND ${t.targetOfferSha256} ~ '^[a-f0-9]{64}$'`),
+]);
+
+/** Explicit policy per action; cancellation authority is never inherited. */
+export const atendeNativeRestorationPolicies=pgTable("fmcc_atende_native_restoration_policy",{
+ id:uuid("id").defaultRandom().primaryKey(),tenantId:text("tenant_id").notNull(),productId:uuid("product_id").notNull(),licenseId:uuid("license_id").notNull(),
+ action:text("action").notNull(),policyId:text("policy_id").notNull(),version:integer("version").notNull(),enabled:boolean("enabled").notNull(),
+ approvalReference:text("approval_reference").notNull(),actorId:text("actor_id").notNull(),createdAt:timestamp("created_at",{withTimezone:true}).defaultNow().notNull(),
+},t=>[
+ uniqueIndex("fmcc_atende_restore_policy_revision_uq").on(t.tenantId,t.productId,t.licenseId,t.action,t.version),
+ foreignKey({name:"fmcc_atende_restore_policy_binding_fk",columns:[t.tenantId,t.productId,t.licenseId],
+ foreignColumns:[atendeNativeLicenseBindings.tenantId,atendeNativeLicenseBindings.productId,atendeNativeLicenseBindings.id]}),
+ check("fmcc_atende_restore_policy_action_ck",sql`${t.action} IN ('REACTIVATE','REFUND_REVOKE')`),
+ check("fmcc_atende_restore_policy_version_ck",sql`${t.version}>0`),
 ]);

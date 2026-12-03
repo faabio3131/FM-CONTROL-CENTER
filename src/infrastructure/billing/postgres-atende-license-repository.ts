@@ -15,6 +15,7 @@ import type { TenantContext } from "@/domain/security/tenant-context";
 import { buildAtendeSuspension, type AtendeSuspensionInput, type AtendeSuspensionInvoice, type AtendeSuspensionObservation, type AtendeSuspensionPolicy, type AtendeSuspendDueInput, type AtendeSuspendPolicyInput, type AtendeRetireSuspensionInput } from "@/domain/billing/atende-native-suspension";
 import { fmLocalCivilDate, scheduleVendeDelinquency, type FmApprovedBusinessCalendar } from "@/domain/billing/vende-commercial-policy-v1";
 import { buildAtendeMigration,freezeAtendeMigration,type AtendeMigrationInvoice,type AtendeMigrationObservation, type AtendeMigrationInput, type AtendeMigrationOffer, type AtendeMigrationPolicy, type AtendeMigrationPolicyInput, type AtendeMigrationTerms,type AtendeMigrationRetireInput,type AtendeMigrationReplaceInput } from "@/domain/billing/atende-native-migration";
+import { buildRestoration,freezeRestoration,type RestorationAction,type RestorationInput,type RestorationPolicyInput,type RestorationPolicy,type RestorationTerms,type RestorationPredecessor,type RestorationObservation,type RestorationInvoice } from "@/domain/billing/atende-native-restoration";
 import { buildAtendeCancellation, type AtendeCancellationInput, type AtendeCancellationPolicy, type AtendeCancellationPolicyInput } from "@/domain/billing/atende-native-lifecycle";
 
 export interface AtendeCanonical {
@@ -61,12 +62,16 @@ interface CancellationDecisionRow extends DecisionBase { operation_kind: "CANCEL
 interface SuspensionDecisionRow extends DecisionBase { operation_kind:"SUSPEND"; invoice_id:string; terms:AtendeSuspensionInput }
 interface MigrationPolicyRow extends AtendeCancellationPolicy {source_mapping_id:string;target_mapping_id:string;target_offer_sha256:string}
 interface MigrationDecisionRow extends DecisionBase {operation_kind:"MIGRATE_PLAN";invoice_id:string;terms:AtendeMigrationTerms}
-type DecisionRow = GrantDecisionRow | CancellationDecisionRow | SuspensionDecisionRow | MigrationDecisionRow;
+interface RestorationDecisionRow extends DecisionBase {operation_kind:RestorationAction;invoice_id:string;terms:RestorationTerms}
+type DecisionRow = GrantDecisionRow | CancellationDecisionRow | SuspensionDecisionRow | MigrationDecisionRow | RestorationDecisionRow;
+export interface RestorationClaim {claim:string;decision:RestorationDecisionRow;canonical:AtendeCanonical;snapshotHash:string}
+type RestorationResult={decisionId:string;commandId:string|null;state:string};
+type RestorationAdmission={claim:RestorationClaim;result?:never}|{claim?:never;result:RestorationResult};
 export interface AtendeSuspendClaim { claim:string; decision:SuspensionDecisionRow; canonical:AtendeCanonical; dueDate:string; snapshotHash:string }
 type AtendeSuspendAdmission = {state:string;decisionId:string;commandId:string|null};
 type AtendeSuspendClaimResult = {claim:AtendeSuspendClaim;result?:never}|{claim?:never;result:AtendeSuspendAdmission};
 export interface AtendeOutboxRow {
-  id: string; tenant_id: string; product_id: string; license_id: string; decision_id: string; invoice_id: string | null; operation_kind: "GRANT" | "CANCEL" | "SUSPEND" | "MIGRATE_PLAN";
+  id: string; tenant_id: string; product_id: string; license_id: string; decision_id: string; invoice_id: string | null; operation_kind: "GRANT" | "CANCEL" | "SUSPEND" | "MIGRATE_PLAN" | RestorationAction;
   revision: number; body: string; body_sha256: string; state: string; claim_token: string | null;
   lease_until: Date | null; attempts: number; receipt: CommandLicenseResult["receipt"];
   current_projection: CommandLicenseResult["current"] | null; review_required: string | null;
@@ -173,9 +178,9 @@ export class PostgresAtendeLicenseRepository {
       JOIN fmcc_billing_customer c ON c.tenant_id=i.tenant_id AND c.id=i.customer_id
       JOIN fmcc_billing_customer_binding cb ON cb.tenant_id=i.tenant_id AND cb.product_id=i.product_id AND cb.customer_id=i.customer_id
       LEFT JOIN LATERAL (
-        SELECT CASE WHEN d.operation_kind='MIGRATE_PLAN' THEN d.terms#>>'{target,planBinding,mapping_id}' ELSE d.terms->>'mappingId' END AS mapping_id
+        SELECT CASE WHEN d.operation_kind='MIGRATE_PLAN' THEN d.terms#>>'{target,planBinding,mapping_id}' WHEN d.operation_kind='REACTIVATE' THEN d.terms#>>'{snapshot,planBinding,mapping_id}' ELSE d.terms->>'mappingId' END AS mapping_id
         FROM fmcc_atende_native_license_decision d WHERE d.tenant_id=i.tenant_id AND d.product_id=i.product_id AND d.invoice_id=i.id
-          AND d.operation_kind IN ('GRANT','MIGRATE_PLAN')
+          AND d.operation_kind IN ('GRANT','MIGRATE_PLAN','REACTIVATE')
         ORDER BY (d.proof_state='superseded'),d.created_at DESC,d.id DESC LIMIT 1
       ) frozen ON true
       JOIN fmcc_atende_native_license_mapping approved ON approved.tenant_id=i.tenant_id AND approved.product_id=i.product_id
@@ -238,7 +243,7 @@ export class PostgresAtendeLicenseRepository {
         WHERE tenant_id=$1 AND product_id=$2 AND subscription_id=$3 AND
           (status='pending' OR period_end>$4 OR (status NOT IN ('cancelled','canceled','refunded') AND NOT EXISTS (
             SELECT 1 FROM fmcc_atende_native_license_decision d WHERE d.tenant_id=fmcc_billing_invoice.tenant_id
-              AND d.product_id=fmcc_billing_invoice.product_id AND d.invoice_id=fmcc_billing_invoice.id AND d.operation_kind IN ('GRANT','MIGRATE_PLAN')
+              AND d.product_id=fmcc_billing_invoice.product_id AND d.invoice_id=fmcc_billing_invoice.id AND d.operation_kind IN ('GRANT','MIGRATE_PLAN','REACTIVATE')
           ))) LIMIT 1`,[b.tenant_id,b.product_id,b.subscription_id,b.period_end]);
       if(conflict.rowCount)deny("cancellation_invoice_conflict");
     }
@@ -401,13 +406,13 @@ export class PostgresAtendeLicenseRepository {
     const conflict=await tx.query(`SELECT 1 FROM fmcc_billing_invoice i WHERE tenant_id=$1 AND product_id=$2 AND subscription_id=$3
       AND id<>$4 AND (status='pending' OR period_end>$5 OR (status NOT IN ('cancelled','canceled','refunded') AND NOT EXISTS (
         SELECT 1 FROM fmcc_atende_native_license_decision d WHERE d.tenant_id=i.tenant_id AND d.product_id=i.product_id
-          AND d.invoice_id=i.id AND d.operation_kind IN ('GRANT','MIGRATE_PLAN') AND d.proof_state<>'superseded'
+          AND d.invoice_id=i.id AND d.operation_kind IN ('GRANT','MIGRATE_PLAN','REACTIVATE') AND d.proof_state<>'superseded'
       ))) LIMIT 1`,[context.tenantId,productId,b.subscription_id,input.invoiceId,b.period_end]);
     if(conflict.rowCount)deny("suspension_invoice_conflict");
     const predecessor=(await tx.query<AtendeOutboxRow>(`SELECT * FROM fmcc_atende_native_license_outbox
       WHERE tenant_id=$1 AND product_id=$2 AND license_id=$3 AND revision=$4 AND state<>'superseded' FOR UPDATE`,
       [context.tenantId,productId,b.id,b.last_revision])).rows[0];
-    if(!predecessor||!["GRANT","MIGRATE_PLAN"].includes(predecessor.operation_kind)||predecessor.state!=="delivered"||predecessor.review_required||
+    if(!predecessor||!["GRANT","MIGRATE_PLAN","REACTIVATE"].includes(predecessor.operation_kind)||predecessor.state!=="delivered"||predecessor.review_required||
       predecessor.receipt?.projection_sha256!==b.projection_sha256||!await this.settlementUnchanged(tx,context,predecessor,now,true))
       deny("suspension_predecessor_invalid");
     const invoice:AtendeSuspensionInvoice={scope:snapshot.scope,invoiceId:c.invoice_id,gatewayAccountId:c.gateway_account_id,
@@ -701,7 +706,7 @@ export class PostgresAtendeLicenseRepository {
     const conflicting=await tx.query(`SELECT 1 FROM fmcc_billing_invoice i WHERE i.tenant_id=$1 AND i.product_id=$2 AND i.subscription_id=$3 AND i.id<>$4
       AND (i.status='pending' OR i.period_end>$5 OR (i.status NOT IN ('cancelled','canceled','refunded') AND NOT EXISTS (
         SELECT 1 FROM fmcc_atende_native_license_decision q WHERE q.tenant_id=i.tenant_id AND q.product_id=i.product_id AND q.invoice_id=i.id
-        AND q.operation_kind IN ('GRANT','MIGRATE_PLAN')))) LIMIT 1`,[context.tenantId,d.product_id,s.b.subscription_id,d.invoice_id,d.terms.periodStart]);
+        AND q.operation_kind IN ('GRANT','MIGRATE_PLAN','REACTIVATE')))) LIMIT 1`,[context.tenantId,d.product_id,s.b.subscription_id,d.invoice_id,d.terms.periodStart]);
     if(conflicting.rowCount)deny("migration_invoice_conflict");
     const invoice:AtendeMigrationInvoice={scope:s.terms.snapshot.scope,invoiceId:c.invoice_id,gatewayAccountId:c.gateway_account_id,provider:"asaas",environment:"production",
       paymentId:c.payment_id,providerCustomerRef:c.provider_customer_ref,amountMinor:Number(c.invoice_amount),currency:"BRL",invoiceStatus:c.invoice_status,paymentStatus:c.payment_status,
@@ -781,6 +786,149 @@ export class PostgresAtendeLicenseRepository {
     return {source:c.source,b,c};
   }
 
+  private async restorationPolicy(tx:PoolClient,tenant:string,product:string,license:string,action:RestorationAction){
+    return (await tx.query<AtendeCancellationPolicy>(`SELECT policy_id,version,enabled,approval_reference FROM fmcc_atende_native_restoration_policy
+      WHERE tenant_id=$1 AND product_id=$2 AND license_id=$3 AND action=$4 ORDER BY version DESC LIMIT 1`,[tenant,product,license,action])).rows[0]??null;
+  }
+  async publishRestorationPolicy(context:TenantContext,productId:string,input:RestorationPolicyInput){
+    return this.tx(async tx=>{
+      await this.lock(tx,context.tenantId,productId);
+      const b=await this.binding(tx,context.tenantId,productId,input.licenseId);
+      await this.cancellationScope(tx,b,false);
+      if(b.last_revision<1||b.lifecycle_status==="CANCELLED"||b.review_required)deny("restoration_predecessor_invalid");
+      const prior=await this.restorationPolicy(tx,context.tenantId,productId,b.id,input.action);
+      if(prior&&prior.policy_id!==input.policyId)deny("restoration_policy_conflict");
+      if(prior?.version===input.expectedVersion+1&&prior.enabled===input.enabled&&prior.approval_reference===input.approvalReference)return {...prior,action:input.action};
+      if((prior?.version??0)!==input.expectedVersion)deny("restoration_policy_conflict");
+      const row=(await tx.query<AtendeCancellationPolicy>(`INSERT INTO fmcc_atende_native_restoration_policy(tenant_id,product_id,license_id,action,policy_id,version,enabled,approval_reference,actor_id)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING policy_id,version,enabled,approval_reference`,
+        [context.tenantId,productId,b.id,input.action,input.policyId,input.expectedVersion+1,input.enabled,input.approvalReference,context.userId])).rows[0];
+      await this.audit(tx,context,"restoration_policy_published",b.id);return {...row,action:input.action};
+    });
+  }
+  private async restorationContext(tx:PoolClient,context:TenantContext,productId:string,input:RestorationInput,now:Date){
+    const b=await this.binding(tx,context.tenantId,productId,input.licenseId),{c:contract,snapshot}=await this.cancellationScope(tx,b,false);
+    const c=await this.canonical(tx,context.tenantId,productId,input.invoiceId,b.source_id);
+    canonicalAuthority({...c,subscription_status:c.subscription_status==="past_due"?"active":c.subscription_status},input.action==="REACTIVATE");
+    frozenMapping(c,await this.mapping(tx,context.tenantId,productId,b.mapping_id));
+    if(b.customer_id!==c.customer_id||b.subscription_id!==c.subscription_id||b.customer_binding_id!==c.customer_binding_id||b.local_tenant_id!==c.local_tenant_id||
+      !b.period_end||!c.invoice_period_end||!b.period_start||!b.projection_sha256)deny("restoration_invoice_denied");
+    const prior=(await tx.query<AtendeOutboxRow>(`SELECT * FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND product_id=$2 AND license_id=$3
+      AND revision=$4 AND state<>'superseded' FOR UPDATE`,[context.tenantId,productId,b.id,b.last_revision])).rows;
+    const o=prior[0];
+    if(prior.length!==1||!o.invoice_id||!o.receipt||o.state!=="delivered"||o.review_required||
+      !["GRANT","MIGRATE_PLAN","SUSPEND","REACTIVATE"].includes(o.operation_kind)||commandLicenseSha256(o.body)!==o.body_sha256)deny("restoration_predecessor_invalid");
+    const request=parseCommandLicenseMutationBody(Buffer.from(o.body));
+    if(o.receipt.command_id!==o.id||o.receipt.body_sha256!==o.body_sha256||o.receipt.license_id!==b.id||o.receipt.revision!==o.revision||
+      !sameCommandLicenseScope(o.receipt.scope,snapshot.scope)||!sameCommandLicenseScope(request.scope,snapshot.scope)||
+      nativeFingerprint(request.plan_binding)!==nativeFingerprint(snapshot.planBinding))deny("restoration_predecessor_invalid");
+    const previous=await this.decision(tx,context.tenantId,productId,o.decision_id);
+    const expectedOutcome=o.operation_kind==="SUSPEND"?"unpaid_verified":"settled_verified";
+    if(previous.operation_kind!==o.operation_kind||previous.invoice_id!==o.invoice_id||previous.proof_state!=="verified"||previous.proof_outcome!==expectedOutcome||
+      previous.source_snapshot_hash!==nativeFingerprint(c.source))deny("restoration_predecessor_invalid");
+    const predecessor:RestorationPredecessor={commandId:o.id,revision:o.revision,projectionHash:o.receipt.projection_sha256,
+      action:o.operation_kind as RestorationPredecessor["action"],invoiceId:o.invoice_id,periodStart:request.period_start,periodEnd:request.period_end,receiptConfirmed:true,reviewRequired:false};
+    const maxCoverage=input.action==="REACTIVATE"?c.invoice_period_end:b.period_end;
+    if((contract.paid_through&&contract.paid_through>maxCoverage)||now<b.period_start)deny("restoration_invoice_conflict");
+    const conflicting=await tx.query(`SELECT 1 FROM fmcc_billing_invoice i WHERE i.tenant_id=$1 AND i.product_id=$2 AND i.subscription_id=$3 AND i.id<>$4
+      AND (i.status='pending' OR i.period_end>$5 OR (i.status NOT IN ('cancelled','canceled','refunded') AND NOT EXISTS
+       (SELECT 1 FROM fmcc_atende_native_license_decision q WHERE q.tenant_id=i.tenant_id AND q.product_id=i.product_id AND q.invoice_id=i.id
+       AND q.operation_kind IN ('GRANT','MIGRATE_PLAN','REACTIVATE') AND q.proof_state<>'superseded'))) LIMIT 1`,[context.tenantId,productId,b.subscription_id,input.invoiceId,b.period_end]);
+    const invoice:RestorationInvoice={scope:snapshot.scope,invoiceId:c.invoice_id,gatewayAccountId:c.gateway_account_id,paymentId:c.payment_id,
+      providerCustomerRef:c.provider_customer_ref,amountMinor:Number(c.invoice_amount),currency:c.currency,invoiceStatus:c.invoice_status,paymentStatus:c.payment_status,
+      subscriptionStatus:c.subscription_status,periodEnd:c.invoice_period_end.toISOString(),mappingId:b.mapping_id,competingCoverage:!!conflicting.rowCount};
+    const row=await this.restorationPolicy(tx,context.tenantId,productId,b.id,input.action);
+    const policy:RestorationPolicy|null=row?{action:input.action,scope:snapshot.scope,licenseId:b.id,policyId:row.policy_id,version:row.version,enabled:row.enabled,approvalReference:row.approval_reference}:null;
+    const terms=freezeRestoration(input,policy,snapshot,predecessor,invoice);
+    if(input.action==="REACTIVATE"&&(now<b.period_end||now>=c.invoice_period_end))deny("reactivation_window_invalid");
+    return {b,c,terms,hash:financialFingerprint(c)};
+  }
+  async claimRestoration(context:TenantContext,productId:string,input:RestorationInput,now:Date):Promise<RestorationAdmission>{
+    return this.tx<RestorationAdmission>(async tx=>{
+      await this.lock(tx,context.tenantId,productId);
+      const hash=nativeFingerprint(input);
+      let d=(await tx.query<DecisionRow>("SELECT * FROM fmcc_atende_native_license_decision WHERE tenant_id=$1 AND operation_id=$2 FOR UPDATE",[context.tenantId,input.operationId])).rows[0];
+      if(d){
+        if(d.operation_kind!==input.action||d.product_id!==productId||d.input_hash!==hash)deny("operation_conflict");
+        const out=(await tx.query<AtendeOutboxRow>("SELECT * FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND product_id=$2 AND id=$3 FOR UPDATE",[context.tenantId,productId,d.command_id])).rows[0];
+        if(out)return {result:{decisionId:d.id,commandId:out.id,state:out.state}};
+        if(d.proof_state==="superseded")return {result:{decisionId:d.id,commandId:null,state:"superseded"}};
+        if(d.proof_state==="checking"&&d.proof_claimed_at&&now.getTime()-d.proof_claimed_at.getTime()<ATENDE_LICENSE_LEASE_MS)deny("proof_in_progress");
+      }
+      const s=await this.restorationContext(tx,context,productId,input,now);
+      const conflict=await tx.query(`SELECT 1 FROM fmcc_atende_native_license_decision d LEFT JOIN fmcc_atende_native_license_outbox o ON o.tenant_id=d.tenant_id AND o.id=d.command_id
+        WHERE d.tenant_id=$1 AND d.product_id=$2 AND d.license_id=$3 AND d.operation_id<>$4
+        AND (o.id IS NULL OR o.state<>'delivered' OR o.review_required IS NOT NULL)
+        AND NOT (d.proof_state='superseded' OR (d.operation_kind='SUSPEND' AND d.proof_state='needs_attention' AND o.id IS NULL)) LIMIT 1`,[context.tenantId,productId,s.b.id,input.operationId]);
+      if(conflict.rowCount)deny("prior_command_unresolved");
+      // A paid invoice can confer coverage once; refund references the original applied coverage.
+      if(input.action==="REACTIVATE"){
+        const paid=await tx.query("SELECT 1 FROM fmcc_atende_native_license_decision WHERE tenant_id=$1 AND product_id=$2 AND invoice_id=$3 AND operation_kind IN ('GRANT','MIGRATE_PLAN','REACTIVATE') AND proof_state<>'superseded' AND operation_id<>$4",[context.tenantId,productId,input.invoiceId,input.operationId]);
+        if(paid.rowCount)deny("restoration_invoice_reserved");
+      }
+      if(!d)d=(await tx.query<RestorationDecisionRow>(`INSERT INTO fmcc_atende_native_license_decision
+        (tenant_id,product_id,license_id,invoice_id,operation_kind,operation_id,command_id,input_hash,terms,source_snapshot_hash,actor_id)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+        [context.tenantId,productId,s.b.id,input.invoiceId,input.action,input.operationId,randomUUID(),hash,s.terms,nativeFingerprint(s.c.source),context.userId])).rows[0];
+      if(d.operation_kind!==input.action||nativeFingerprint(d.terms)!==nativeFingerprint(s.terms)||d.source_snapshot_hash!==nativeFingerprint(s.c.source))deny("restoration_terms_changed");
+      const claim=randomUUID();
+      await tx.query("UPDATE fmcc_atende_native_license_decision SET proof_state='checking',proof_outcome=NULL,verified_at=NULL,proof_claim=$4,proof_claimed_at=$5,canonical_snapshot_hash=$6 WHERE tenant_id=$1 AND product_id=$2 AND id=$3",[context.tenantId,productId,d.id,claim,now,s.hash]);
+      await this.audit(tx,context,"restoration_readback_started",d.id);
+      return {claim:{claim,decision:d,canonical:s.c,snapshotHash:s.hash}};
+    });
+  }
+  private restorationObservation(terms:RestorationTerms,id:string,at:string):RestorationObservation{
+    const i=terms.invoice;
+    return {scope:i.scope,invoiceId:i.invoiceId,gatewayAccountId:i.gatewayAccountId,paymentId:i.paymentId,providerCustomerRef:i.providerCustomerRef,
+      amountMinor:i.amountMinor,currency:i.currency,observationId:id,observedAt:at,outcome:terms.input.action==="REACTIVATE"?"settled_verified":"reversed_verified"};
+  }
+  async completeRestoration(context:TenantContext,claim:RestorationClaim,outcome:string,now:Date):Promise<RestorationResult>{
+    return this.tx(async tx=>{
+      const product=claim.decision.product_id;await this.lock(tx,context.tenantId,product);
+      const d=await this.decision(tx,context.tenantId,product,claim.decision.id);
+      if((d.operation_kind!=="REACTIVATE"&&d.operation_kind!=="REFUND_REVOKE")||d.proof_claim!==claim.claim||d.canonical_snapshot_hash!==claim.snapshotHash||
+        d.proof_state!=="checking"||!d.proof_claimed_at||now<d.proof_claimed_at||now.getTime()-d.proof_claimed_at.getTime()>=ATENDE_LICENSE_LEASE_MS)deny("proof_claim_lost");
+      let s:Awaited<ReturnType<PostgresAtendeLicenseRepository["restorationContext"]>>|null=null;
+      try{s=await this.restorationContext(tx,context,product,d.terms.input,now);if(s.hash!==claim.snapshotHash||nativeFingerprint(s.terms)!==nativeFingerprint(d.terms))s=null;}catch{s=null;}
+      const observed=s?outcome:"canonical_changed",expected=d.operation_kind==="REACTIVATE"?"settled_verified":"reversed_verified";
+      await tx.query(`INSERT INTO fmcc_audit_event(id,tenant_id,actor_id,actor_type,action,resource_type,resource_id,result,correlation_id,metadata,occurred_at)
+        VALUES($1,$2,$3,'user','atende.license.restoration_observed','atende_license_decision',$4,$5,$6,$7,$8)`,
+        [claim.claim,context.tenantId,context.userId,d.id,observed===expected?"success":"failure",context.correlationId,{productId:product,invoiceId:d.invoice_id,
+          action:d.operation_kind,snapshotSha256:claim.snapshotHash,outcome:observed,verifiedAt:now.toISOString()},now]);
+      if(!s||observed!==expected){
+        await tx.query("UPDATE fmcc_atende_native_license_decision SET proof_state='needs_attention',proof_outcome=$4,proof_claim=NULL WHERE tenant_id=$1 AND product_id=$2 AND id=$3",[context.tenantId,product,d.id,observed]);
+        return {decisionId:d.id,commandId:null,state:"needs_attention"};
+      }
+      const req=buildRestoration(d.terms,this.restorationObservation(d.terms,claim.claim,now.toISOString()),{commandId:d.command_id,decisionId:d.id},now),body=commandLicenseCanonicalJson(req);
+      await tx.query(`INSERT INTO fmcc_atende_native_license_outbox(id,tenant_id,product_id,license_id,decision_id,invoice_id,operation_kind,revision,body,body_sha256)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,[d.command_id,context.tenantId,product,d.license_id,d.id,d.invoice_id,d.operation_kind,req.revision,body,commandLicenseSha256(body)]);
+      await tx.query("UPDATE fmcc_atende_native_license_decision SET proof_state='verified',proof_outcome=$4,verified_at=$5,proof_claim=NULL,proof_revision=proof_revision+1 WHERE tenant_id=$1 AND product_id=$2 AND id=$3",[context.tenantId,product,d.id,expected,now]);
+      await this.audit(tx,context,"restoration_enqueued",d.command_id);
+      return {decisionId:d.id,commandId:d.command_id,state:"pending"};
+    });
+  }
+  private async restorationAuthority(tx:PoolClient,context:TenantContext,o:AtendeOutboxRow,d:RestorationDecisionRow,now:Date,mutation:boolean){
+    const b=await this.binding(tx,context.tenantId,o.product_id,o.license_id),c=await this.canonical(tx,context.tenantId,o.product_id,d.invoice_id,b.source_id);
+    canonicalAuthority(c,false,true);
+    const req=parseCommandLicenseTransitionBody(Buffer.from(o.body)),obs=req.financial_reference,terms=d.terms;
+    const expected=d.operation_kind==="REACTIVATE"?"settled_verified":"reversed_verified";
+    if(o.operation_kind!==d.operation_kind||req.action!==d.operation_kind||o.invoice_id!==d.invoice_id||d.license_id!==b.id||
+      !obs||obs.kind!==expected||obs.invoice_id!==d.invoice_id||req.decision_id!==d.id||req.command_id!==o.id||req.license_id!==b.id||
+      req.revision!==o.revision||req.expected_revision!==terms.snapshot.revision||req.expected_projection_sha256!==terms.snapshot.projectionHash||
+      !sameCommandLicenseScope(req.scope,terms.snapshot.scope)||req.scope.command_tenant_id!==context.tenantId||req.scope.command_product_id!==o.product_id||
+      b.source_id!==c.source.id||b.customer_id!==c.customer_id||b.subscription_id!==c.subscription_id||b.customer_binding_id!==c.customer_binding_id||
+      b.local_tenant_id!==c.local_tenant_id||nativeFingerprint(c.source)!==d.source_snapshot_hash||nativeFingerprint(terms.input)!==d.input_hash||
+      nativeFingerprint(req.plan_binding)!==nativeFingerprint(terms.snapshot.planBinding)||commandLicenseSha256(o.body)!==o.body_sha256)deny("scope_changed");
+    if(mutation){
+      const s=await this.restorationContext(tx,context,o.product_id,terms.input,now);
+      if(d.proof_state!=="verified"||d.proof_outcome!==expected||!d.verified_at||obs.observed_at!==d.verified_at.toISOString()||
+        s.hash!==d.canonical_snapshot_hash||nativeFingerprint(s.terms)!==nativeFingerprint(terms))deny("restoration_authority_changed");
+      const evidence=await tx.query("SELECT 1 FROM fmcc_audit_event WHERE id=$1 AND tenant_id=$2 AND resource_id=$3 AND action='atende.license.restoration_observed' AND result='success' AND metadata->>'snapshotSha256'=$4 AND metadata->>'action'=$5",[obs.observation_id,context.tenantId,d.id,s.hash,d.operation_kind]);
+      if(evidence.rowCount!==1)deny("restoration_financial_evidence_denied");
+      if(commandLicenseCanonicalJson(buildRestoration(terms,this.restorationObservation(terms,obs.observation_id,obs.observed_at),{commandId:o.id,decisionId:d.id},now))!==o.body)deny("restoration_authority_changed");
+    }
+    return {source:c.source,b,c};
+  }
   async publishMapping(context: TenantContext, productId: string, input: AtendeMappingInput): Promise<MappingRow> {
     return this.tx(async tx => {
       await this.lock(tx, context.tenantId, productId);
@@ -821,7 +969,7 @@ export class PostgresAtendeLicenseRepository {
         if (prior.product_id !== productId || prior.operation_kind !== "GRANT" || prior.input_hash !== inputHash) deny("operation_conflict");
         return prior;
       }
-      const reserved=await tx.query("SELECT 1 FROM fmcc_atende_native_license_decision WHERE tenant_id=$1 AND product_id=$2 AND invoice_id=$3 AND operation_kind='MIGRATE_PLAN' LIMIT 1",[context.tenantId,productId,input.invoiceId]);
+      const reserved=await tx.query("SELECT 1 FROM fmcc_atende_native_license_decision WHERE tenant_id=$1 AND product_id=$2 AND invoice_id=$3 AND operation_kind IN ('MIGRATE_PLAN','REACTIVATE') LIMIT 1",[context.tenantId,productId,input.invoiceId]);
       if(reserved.rowCount)deny("migration_invoice_reserved");
       const c = await this.canonical(tx, context.tenantId, productId, input.invoiceId, input.sourceId);
       canonicalAuthority(c, false);
@@ -947,6 +1095,7 @@ export class PostgresAtendeLicenseRepository {
     if (d.operation_kind === "SUSPEND") return (await this.suspensionAuthority(tx,context,o,d,now,mutation)).source;
     if (d.operation_kind === "CANCEL") return (await this.cancellationAuthority(tx,context,o,d,now,mutation)).source;
     if(d.operation_kind==="MIGRATE_PLAN")return (await this.migrationAuthority(tx,context,o,d,now,mutation)).source;
+    if(d.operation_kind==="REACTIVATE"||d.operation_kind==="REFUND_REVOKE")return (await this.restorationAuthority(tx,context,o,d,now,mutation)).source;
     if(o.operation_kind!=="GRANT"||o.invoice_id!==d.invoice_id)deny("scope_changed");
     const c = await this.canonical(tx, context.tenantId, o.product_id, d.invoice_id, d.terms.sourceId);
     // Historical receipt queries retain current source/scope authorization, but do not require
@@ -974,6 +1123,7 @@ export class PostgresAtendeLicenseRepository {
       const d = await this.decision(tx, context.tenantId, o.product_id, o.decision_id);
       if(d.operation_kind==="SUSPEND"){
         const historical=await this.suspensionAuthority(tx,context,o,d,now,false);
+        if(historical.b.last_revision>o.revision&&o.receipt&&!o.review_required&&d.proof_state==="verified"&&d.proof_outcome==="unpaid_verified")return true;
         if(historical.b.last_revision===o.revision&&historical.b.lifecycle_status==="PAST_DUE"&&historical.subscriptionStatus==="past_due"&&
           o.receipt?.projection_sha256===historical.b.projection_sha256&&!o.review_required)return true;
         await this.suspensionAuthority(tx,context,o,d,now,true);return true;
@@ -993,6 +1143,15 @@ export class PostgresAtendeLicenseRepository {
             (h.b.last_revision>o.revision||(h.b.mapping_id===d.terms.input.targetMappingId&&h.b.projection_sha256===o.receipt.projection_sha256));
         }
         await this.migrationAuthority(tx,context,o,d,now,true);return true;
+      }
+      if(d.operation_kind==="REACTIVATE"||d.operation_kind==="REFUND_REVOKE"){
+        const h=await this.restorationAuthority(tx,context,o,d,now,false),reactivate=d.operation_kind==="REACTIVATE";
+        if(h.b.last_revision>=o.revision&&o.receipt){
+          const terminal=reactivate?"ACTIVE":"CANCELLED";
+          return d.proof_state==="verified"&&d.proof_outcome===(reactivate?"settled_verified":"reversed_verified")&&
+            (h.b.last_revision>o.revision||h.b.lifecycle_status===terminal&&h.b.projection_sha256===o.receipt.projection_sha256)&&!o.review_required;
+        }
+        await this.restorationAuthority(tx,context,o,d,now,true);return true;
       }
       if(o.operation_kind!=="GRANT"||o.invoice_id!==d.invoice_id)return false;
       const c = await this.canonical(tx, context.tenantId, o.product_id, d.invoice_id, d.terms.sourceId);
@@ -1015,7 +1174,9 @@ export class PostgresAtendeLicenseRepository {
       if (!o) deny("command_missing");
       if(kind==="apply"&&o.operation_kind==="CANCEL"&&!allowCancellation)deny("cancellation_disabled",503);
       if(kind==="apply"&&o.operation_kind==="SUSPEND"&&!allowSuspension)deny("suspension_disabled",503);
+      if(kind==="apply"&&["REACTIVATE","REFUND_REVOKE"].includes(o.operation_kind))deny("restoration_delivery_not_enabled",503);
       if(kind==="apply"&&o.operation_kind==="MIGRATE_PLAN"&&!allowMigration)deny("migration_disabled",503);
+      if(retryExact&&["REACTIVATE","REFUND_REVOKE"].includes(o.operation_kind))deny("restoration_reconciliation_required");
       if(retryExact&&o.operation_kind==="MIGRATE_PLAN")deny("migration_reconciliation_required");
       if(retryExact&&o.operation_kind==="SUSPEND")deny("suspension_reconciliation_required");
       if (o.state === "processing" && o.lease_until && o.lease_until > now) deny("delivery_in_progress");
@@ -1103,11 +1264,11 @@ export class PostgresAtendeLicenseRepository {
       // A late authenticated receipt is evaluated against its own application
       // instant, not the readback time. Current finance and scope are still rechecked.
       const applied=result?.receipt;
-      const suspensionReceipt=["SUSPEND","MIGRATE_PLAN"].includes(o.operation_kind)&&applied&&applied.command_id===o.id&&applied.body_sha256===o.body_sha256&&
+      const suspensionReceipt=["SUSPEND","MIGRATE_PLAN","REACTIVATE","REFUND_REVOKE"].includes(o.operation_kind)&&applied&&applied.command_id===o.id&&applied.body_sha256===o.body_sha256&&
         applied.license_id===o.license_id&&applied.revision===o.revision&&sameCommandLicenseScope(applied.scope,claim.apply.scope)&&
         Number.isFinite(Date.parse(applied.applied_at))&&Date.parse(applied.applied_at)<=now.getTime();
       let authorized = await this.settlementUnchanged(tx, context, o, suspensionReceipt&&applied?new Date(applied.applied_at):now);
-      if(["SUSPEND","MIGRATE_PLAN"].includes(o.operation_kind)&&applied&&!suspensionReceipt)authorized=false;
+      if(["SUSPEND","MIGRATE_PLAN","REACTIVATE","REFUND_REVOKE"].includes(o.operation_kind)&&applied&&!suspensionReceipt)authorized=false;
       try {
         await this.currentAuthority(tx, context, o, now, false);
         if (claim.apply.schema_version === COMMAND_LICENSE_RENEW_SCHEMA) {
@@ -1143,10 +1304,16 @@ export class PostgresAtendeLicenseRepository {
         const cancellation=claim.apply.schema_version===COMMAND_LICENSE_TRANSITION_SCHEMA && claim.apply.action==="CANCEL";
         const suspension=claim.apply.schema_version===COMMAND_LICENSE_TRANSITION_SCHEMA && claim.apply.action==="SUSPEND";
         const migration=claim.apply.schema_version===COMMAND_LICENSE_TRANSITION_SCHEMA&&claim.apply.action==="MIGRATE_PLAN";
-        if(migration&&!authorized){
+        const reactivation=claim.apply.schema_version===COMMAND_LICENSE_TRANSITION_SCHEMA&&claim.apply.action==="REACTIVATE";
+        const revocation=claim.apply.schema_version===COMMAND_LICENSE_TRANSITION_SCHEMA&&claim.apply.action==="REFUND_REVOKE";
+        if((migration||reactivation||revocation)&&!authorized){
           await tx.query("UPDATE fmcc_atende_native_license_binding SET review_required=$3 WHERE tenant_id=$1 AND id=$2",[context.tenantId,b.id,review]);
           await this.audit(tx,context,"migration_receipt_requires_review",o.id);
           return {commandId:o.id,state:"delivered",reviewRequired:review};
+        }
+        if(reactivation){
+          const changed=await tx.query("UPDATE fmcc_billing_subscription SET status='active',paid_through=$5 WHERE tenant_id=$1 AND id=$2 AND product_id=$3 AND customer_id=$4 AND status='past_due' AND (paid_through IS NULL OR paid_through<=$5)",[context.tenantId,b.subscription_id,b.product_id,b.customer_id,claim.apply.period_end]);
+          if(changed.rowCount!==1)deny("restoration_authority_changed");
         }
         if(migration){
           const changed=await tx.query(`UPDATE fmcc_billing_subscription SET plan_code=$5,paid_through=$6 WHERE tenant_id=$1 AND product_id=$2 AND id=$3 AND customer_id=$4
@@ -1159,13 +1326,13 @@ export class PostgresAtendeLicenseRepository {
           const changed=await tx.query("UPDATE fmcc_billing_subscription SET status='past_due' WHERE tenant_id=$1 AND id=$2 AND product_id=$3 AND customer_id=$4 AND status IN ('active','past_due')",[context.tenantId,b.subscription_id,b.product_id,b.customer_id]);
           if(changed.rowCount!==1)deny("suspension_authority_changed");
         }
-        if(cancellation && authorized){
+        if((cancellation||revocation) && authorized){
           const changed=await tx.query("UPDATE fmcc_billing_subscription SET status='cancelled' WHERE tenant_id=$1 AND id=$2 AND product_id=$3 AND customer_id=$4 AND status IN ('active','past_due')",
             [context.tenantId,b.subscription_id,b.product_id,b.customer_id]);
           if(changed.rowCount!==1)deny("cancellation_authority_changed");
         }
         await tx.query("UPDATE fmcc_atende_native_license_binding SET last_revision=$3,projection_sha256=$4,period_start=$5,period_end=$6,review_required=$7,lifecycle_status=$9,mapping_id=$10 WHERE tenant_id=$1 AND id=$2 AND last_revision=$8",
-          [context.tenantId, b.id, o.revision, receipt.projection_sha256, claim.apply.period_start, claim.apply.period_end, review, claim.apply.expected_revision,cancellation?"CANCELLED":suspension?"PAST_DUE":b.lifecycle_status,migration?claim.apply.plan_binding.mapping_id:b.mapping_id]);
+          [context.tenantId, b.id, o.revision, receipt.projection_sha256, claim.apply.period_start, claim.apply.period_end, review, claim.apply.expected_revision,cancellation||revocation?"CANCELLED":suspension?"PAST_DUE":reactivation?"ACTIVE":b.lifecycle_status,migration?claim.apply.plan_binding.mapping_id:b.mapping_id]);
       } else if (review) await tx.query("UPDATE fmcc_atende_native_license_binding SET review_required=$3 WHERE tenant_id=$1 AND id=$2", [context.tenantId, b.id, review]);
       await this.audit(tx, context, "application_receipt_recorded", o.id);
       if (review) await this.audit(tx, context, "compensation_review_required", o.id);
@@ -1239,7 +1406,7 @@ export class PostgresAtendeLicenseRepository {
           if (request.scope.command_tenant_id !== context.tenantId || request.scope.command_product_id !== productId ||
             request.command_id !== row.id || request.license_id !== row.license_id || request.revision !== row.revision ||
             (request.schema_version===COMMAND_LICENSE_TRANSITION_SCHEMA
-              ? request.action!==row.operation_kind||!["CANCEL","SUSPEND","MIGRATE_PLAN"].includes(row.operation_kind)||request.decision_id!==row.decision_id||
+              ? request.action!==row.operation_kind||!["CANCEL","SUSPEND","MIGRATE_PLAN","REACTIVATE","REFUND_REVOKE"].includes(row.operation_kind)||request.decision_id!==row.decision_id||
                 (request.action==="CANCEL"?row.invoice_id!==null:request.financial_reference?.invoice_id!==row.invoice_id)
               : row.operation_kind!=="GRANT"||request.settlement_reference.invoice_id !== row.invoice_id || request.settlement_reference.decision_id !== row.decision_id))
             deny("outbox_integrity_invalid", 503);
@@ -1250,7 +1417,7 @@ export class PostgresAtendeLicenseRepository {
           adoptionReference: request.schema_version===COMMAND_LICENSE_TRANSITION_SCHEMA || request.adoption_reference === null ? null : { ...request.adoption_reference },
         };
         const safe = { ...row }; delete safe.body;
-        return { ...safe, receiverHandoff, ...(request.schema_version===COMMAND_LICENSE_TRANSITION_SCHEMA?{lifecycleAction:request.action,effectiveAt:request.effective_at,...(request.action==="MIGRATE_PLAN"?{financialObservedAt:request.financial_reference?.observed_at}: {})}:{}) };
+        return { ...safe, receiverHandoff, ...(request.schema_version===COMMAND_LICENSE_TRANSITION_SCHEMA?{lifecycleAction:request.action,effectiveAt:request.effective_at,...(["MIGRATE_PLAN","REACTIVATE","REFUND_REVOKE"].includes(request.action)?{financialObservedAt:request.financial_reference?.observed_at}: {})}:{}) };
       });
       const cancellations=(await client.query(`SELECT id,license_id,command_id,terms,created_at FROM fmcc_atende_native_license_decision
         WHERE tenant_id=$1 AND product_id=$2 AND operation_kind='CANCEL' ORDER BY created_at DESC,id DESC LIMIT 101`,[context.tenantId,productId])).rows;

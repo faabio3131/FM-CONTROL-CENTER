@@ -8,6 +8,7 @@ import type { PostgresAtendeLicenseRepository } from "@/infrastructure/billing/p
 import type { AtendePaymentReadbackPort } from "@/domain/billing/atende-payment-readback";
 import { parseAtendeSuspendPolicy, parseAtendeSuspendDue, parseAtendeSuspension, parseAtendeRetireSuspension } from "@/domain/billing/atende-native-suspension";
 import { parseAtendeMigration,parseAtendeMigrationPolicy,parseAtendeMigrationRetire,parseAtendeMigrationReplace } from "@/domain/billing/atende-native-migration";
+import { parseRestoration,parseRestorationPolicy } from "@/domain/billing/atende-native-restoration";
 import { parseAtendeCancellation, parseAtendeCancellationPolicy } from "@/domain/billing/atende-native-lifecycle";
 import { COMMAND_LICENSE_TRANSITION_SCHEMA, type CommandLicenseKind } from "@/domain/integration/atendevendeia-license-contract";
 
@@ -67,6 +68,29 @@ export class AtendeNativeLicenseService {
     try{this.authority(context,productId,proof);}catch{outcome="needs_attention";}
     if(this.env.FMCC_ATENDEVENDEIA_MIGRATION_ENABLED!=="true"||this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED!=="true")outcome="needs_attention";
     return this.repository.completeMigration(context,claim,outcome,this.clock());
+  }
+  /** Internal construction only; delivery and HTTP admission remain fenced until recovery and UI gates. */
+  async publishRestorationPolicy(context:TenantContext,proof:StepUpProof,productId:string,value:unknown){
+    this.authority(context,productId,proof);const input=parseRestorationPolicy(value);
+    if(this.env.FMCC_ATENDEVENDEIA_RESTORATION_ENABLED!=="true")deny("restoration_disabled",503);
+    return this.repository.publishRestorationPolicy(context,productId,input);
+  }
+  async requestRestoration(context:TenantContext,proof:StepUpProof,productId:string,value:unknown){
+    this.authority(context,productId,proof);const input=parseRestoration(value);
+    if(this.env.FMCC_ATENDEVENDEIA_RESTORATION_ENABLED!=="true")deny("restoration_disabled",503);
+    if(this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED!=="true")deny("payment_readback_disabled",503);
+    const admission=await this.repository.claimRestoration(context,productId,input,this.clock());
+    if(admission.result)return admission.result;
+    const claim=admission.claim,c=claim.canonical;
+    let outcome="needs_attention",timer:ReturnType<typeof setTimeout>|undefined;
+    try{outcome=await Promise.race([this.payments.read({tenantId:context.tenantId,gatewayAccountId:c.gateway_account_id,provider:"asaas",
+      environment:c.gateway_environment,secretRef:c.gateway_secret_ref},{paymentId:c.payment_id,invoiceId:c.invoice_id,
+      providerCustomerRef:c.provider_customer_ref,amountMinor:Number(c.invoice_amount),currency:c.currency}),
+      new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error("readback_deadline")),10000);})]);}
+    catch{outcome="needs_attention";}finally{if(timer)clearTimeout(timer);}
+    try{this.authority(context,productId,proof);}catch{outcome="needs_attention";}
+    if(this.env.FMCC_ATENDEVENDEIA_RESTORATION_ENABLED!=="true"||this.env.FMCC_ATENDEVENDEIA_LICENSE_PAYMENT_READBACK_ENABLED!=="true")outcome="needs_attention";
+    return this.repository.completeRestoration(context,claim,outcome,this.clock());
   }
   async publishMapping(context: TenantContext, proof: StepUpProof, productId: string, input: unknown) {
     this.authority(context, productId, proof);
@@ -162,7 +186,7 @@ export class AtendeNativeLicenseService {
     let claim;
     try { claim = await this.repository.claimDelivery(context, productId, commandId, kind, this.clock(), retryExact, this.env.FMCC_ATENDEVENDEIA_CANCELLATION_ENABLED==="true",this.env.FMCC_ATENDEVENDEIA_SUSPENSION_ENABLED==="true"&&(kind!=="fence"||fenceAction==="SUSPEND"),this.env.FMCC_ATENDEVENDEIA_MIGRATION_ENABLED==="true"&&(kind!=="fence"||fenceAction==="MIGRATE_PLAN")); }
     catch (error) {
-      if (kind === "apply" && error instanceof AtendeLicenseDenied && !["apply_backoff_required","transition_not_due","cancellation_disabled","suspension_disabled","suspension_reconciliation_required","migration_disabled","migration_reconciliation_required"].includes(error.code))
+      if (kind === "apply" && error instanceof AtendeLicenseDenied && !["apply_backoff_required","transition_not_due","cancellation_disabled","suspension_disabled","suspension_reconciliation_required","migration_disabled","migration_reconciliation_required","restoration_delivery_not_enabled","restoration_reconciliation_required"].includes(error.code))
         await this.repository.blockBeforeDelivery(context, productId, commandId, error.code);
       throw error;
     }
