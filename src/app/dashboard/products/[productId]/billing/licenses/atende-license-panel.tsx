@@ -402,6 +402,7 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
           </details>
           <details><summary>Dados para configurar o vínculo no AtendeVendeIA</summary>
             <p>Referências do comando aprovado para o procedimento administrativo. A autorização do vínculo e das chaves é configurada no ambiente privado.</p>
+            {c.lifecycleAction==="MIGRATE_PLAN"?<p role="note">O vínculo informado é o destino autorizado da migração. Preserve o vínculo de origem até a aplicação assinada pelo receptor; não substitua manualmente o vínculo atual.</p>:null}
             <dl className={styles.details}>
               <div><dt>Organização Command</dt><dd>{c.receiverHandoff.scope.command_tenant_id}</dd></div>
               <div><dt>Produto Command</dt><dd>{c.receiverHandoff.scope.command_product_id}</dd></div>

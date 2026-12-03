@@ -36,7 +36,7 @@ export interface LicenseCommandView {
 export interface AtendeLicenseView {
   observedAt: number;
   asOf: string;
-  deliveryTotals: { pending: number; processing: number; unknown: number; delivered: number; blocked: number };
+  deliveryTotals: { pending: number; processing: number; unknown: number; delivered: number; blocked: number; superseded?: number };
   truncated: { mappings: boolean; decisions: boolean; commands: boolean };
   mappings: LicenseMappingView[]; decisions: LicenseDecisionView[]; commands: LicenseCommandView[];
   options: LicenseOptions;
@@ -122,7 +122,7 @@ export function readAtendeLicenseView(value: unknown, observedAt?: number): Aten
     }}:{}),
     observedAt: observedAt ?? Date.parse(asOf), asOf,
     deliveryTotals: { pending: integer(totals.pending), processing: integer(totals.processing), unknown: integer(totals.unknown),
-      delivered: integer(totals.delivered), blocked: integer(totals.blocked) },
+      delivered: integer(totals.delivered), blocked: integer(totals.blocked), ...(totals.superseded===undefined?{}:{superseded:integer(totals.superseded)}) },
     truncated: { mappings: boolean(recordTruncation.mappings), decisions: boolean(recordTruncation.decisions), commands: boolean(recordTruncation.commands) },
     capabilities: { deliveryEnabled: boolean(capabilities.deliveryEnabled),
       verificationEnabled: boolean(capabilities.verificationEnabled), workerEnabled: boolean(capabilities.workerEnabled), renewalInvoiceEnabled: boolean(capabilities.renewalInvoiceEnabled), cancellationEnabled: boolean(capabilities.cancellationEnabled), ...(capabilities.suspensionEnabled === undefined ? {} : { suspensionEnabled: boolean(capabilities.suspensionEnabled) }),

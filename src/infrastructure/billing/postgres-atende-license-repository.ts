@@ -401,7 +401,7 @@ export class PostgresAtendeLicenseRepository {
     const conflict=await tx.query(`SELECT 1 FROM fmcc_billing_invoice i WHERE tenant_id=$1 AND product_id=$2 AND subscription_id=$3
       AND id<>$4 AND (status='pending' OR period_end>$5 OR (status NOT IN ('cancelled','canceled','refunded') AND NOT EXISTS (
         SELECT 1 FROM fmcc_atende_native_license_decision d WHERE d.tenant_id=i.tenant_id AND d.product_id=i.product_id
-          AND d.invoice_id=i.id AND d.operation_kind='GRANT'
+          AND d.invoice_id=i.id AND d.operation_kind IN ('GRANT','MIGRATE_PLAN') AND d.proof_state<>'superseded'
       ))) LIMIT 1`,[context.tenantId,productId,b.subscription_id,input.invoiceId,b.period_end]);
     if(conflict.rowCount)deny("suspension_invoice_conflict");
     const predecessor=(await tx.query<AtendeOutboxRow>(`SELECT * FROM fmcc_atende_native_license_outbox
@@ -1263,7 +1263,7 @@ export class PostgresAtendeLicenseRepository {
         amount_minor::text AS "amountMinor",currency,interval,status FROM fmcc_billing_product_plan
         WHERE tenant_id=$1 AND product_id=$2 ORDER BY created_at DESC,id DESC LIMIT 101`, [context.tenantId, productId])).rows;
       const invoices = (await client.query<AtendeLicenseOptions["invoices"][number]>(`SELECT i.id,i.customer_id AS "customerId",
-        c.external_customer_id AS "customerReference",i.subscription_id AS "subscriptionId",COALESCE(d.terms->>'planCode',m.plan_code,s.plan_code) AS "planCode",
+        c.external_customer_id AS "customerReference",i.subscription_id AS "subscriptionId",COALESCE(m.plan_code,s.plan_code) AS "planCode",
         i.amount_minor::text AS "amountMinor",i.currency,i.status,i.period_end AS "periodEnd",g.provider,
         i.gateway_account_id AS "gatewayAccountId",pay.status AS "paymentStatus",CASE WHEN c.external_customer_id ~ '^cus_[A-Za-z0-9_-]{1,128}$' THEN c.external_customer_id ELSE NULL END AS "providerCustomerRef",d.id AS "decisionId"
         FROM fmcc_billing_invoice i JOIN fmcc_billing_customer c ON c.tenant_id=i.tenant_id AND c.id=i.customer_id
@@ -1279,9 +1279,9 @@ export class PostgresAtendeLicenseRepository {
         .map(source => ({ id: source.id, name: source.name, origin: validateNativeLicenseSource(source) }));
       const options: AtendeLicenseOptions = { plans: plans.slice(0, 100), invoices: invoices.slice(0, 100), sources: sources.slice(0, 100),
         truncated: { plans: plans.length > 100, invoices: invoices.length > 100, sources: rawSources.length > 100 } };
-      const deliveryTotals = { pending: 0, processing: 0, unknown: 0, delivered: 0, blocked: 0 };
+      const deliveryTotals = { pending: 0, processing: 0, unknown: 0, delivered: 0, blocked: 0, superseded: 0 };
       const totals = (await client.query<{ state: string; total: string }>(`SELECT state,count(*)::text AS total
-        FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND product_id=$2 AND state<>'superseded' GROUP BY state`, [context.tenantId, productId])).rows;
+        FROM fmcc_atende_native_license_outbox WHERE tenant_id=$1 AND product_id=$2 GROUP BY state`, [context.tenantId, productId])).rows;
       for (const row of totals) {
         const total = Number(row.total);
         if (!Object.hasOwn(deliveryTotals, row.state) || !Number.isSafeInteger(total) || total < 0) deny("outbox_integrity_invalid", 503);

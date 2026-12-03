@@ -55,6 +55,26 @@ describe("Atende C04: display and action boundaries", () => {
     expect(readActionResult({action:"fence_suspension",commandId:cmd.id},{commandId:cmd.id,state:"superseded",reviewRequired:null}).state).toBe("superseded");
     expect(()=>readActionResult({action:"reconcile",commandId:cmd.id},{commandId:cmd.id,state:"superseded",reviewRequired:null})).toThrow();
   });
+  it("requires explicit migration authority, separate financial freshness and safe fencing",()=>{
+    const view=licenseUiFixture();
+    const cmd={...uiCommand(),lifecycleAction:"MIGRATE_PLAN" as const,effectiveAt:view.asOf,financialObservedAt:view.asOf,fence_attempts:0,next_fence_at:null,fence:null};
+    expect(commandActions(view,cmd,true,uiNow)).toEqual([]);
+    view.capabilities.migrationEnabled=true;
+    expect(()=>readAtendeLicenseView(view)).toThrow("license_view_unavailable");
+    view.migration={bindings:[],decisions:[],truncated:false};
+    view.commands=[cmd];view.deliveryTotals.superseded=7;
+    const normalized=readAtendeLicenseView(view,uiNow);
+    expect(normalized.commands[0].financialObservedAt).toBe(view.asOf);
+    expect(normalized.deliveryTotals.superseded).toBe(7);
+    expect(commandActions(view,cmd,true,uiNow)).toEqual(["dispatch"]);
+    expect(commandActions(view,{...cmd,effectiveAt:new Date(uiNow+1).toISOString()},true,uiNow)).toEqual([]);
+    expect(commandActions(view,cmd,true,uiNow+300001)).toEqual([]);
+    const unknown={...cmd,state:"unknown",apply_attempts:1};
+    expect(commandActions(view,unknown,true,uiNow+300001)).toEqual(["reconcile","fence_migration"]);
+    expect(commandActions(view,{...unknown,fence_attempts:12},true,uiNow+300001)).toEqual(["reconcile"]);
+    expect(commandActions(view,unknown,false,uiNow+300001)).toEqual([]);
+    expect(readActionResult({action:"fence_migration",commandId:cmd.id},{commandId:cmd.id,state:"superseded",reviewRequired:null}).state).toBe("superseded");
+  });
   it("rejects unavailable or malformed canonical data rather than authorizing an empty view", () => {
     expect(() => readAtendeLicenseView({})).toThrow();
     expect(() => readAtendeLicenseView({ ...licenseUiFixture(), capabilities: { deliveryEnabled: "true" } })).toThrow();
