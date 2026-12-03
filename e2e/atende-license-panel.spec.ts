@@ -541,3 +541,78 @@ test("C06 renewal history distinguishes proof, exhausted budget and delivery",as
  await expect(section.getByText(/Comando admitido \(não confirma entrega\)/)).toHaveCount(2);
  await expect(section.getByRole("button",{name:"Revisar desativação da recuperação automática"})).toHaveCount(1);
 });
+
+
+test("C06 cancellation preserves paid coverage, exact authorization and uncertain response",async({page})=>{
+  const view=licenseUiFixture(),writes:Record<string,unknown>[]=[];
+  const licenseId=uiId(11),decisionId=uiId(71),commandId=uiId(72),effectiveAt="2027-01-01T12:00:00.000Z";
+  view.capabilities.cancellationEnabled=true;
+  view.lifecycle.bindings=[{id:licenseId,local_tenant_id:"tenant-ui",last_revision:1,period_end:effectiveAt,
+    lifecycle_status:"ACTIVE",review_required:null,policy_id:null,version:null,enabled:null,approval_reference:null}];
+  const data=view.lifecycle;
+  let lost=true;
+  const errors=await mount(page,view,{post:async(route,body)=>{
+    writes.push(body);const input=body.input as Record<string,unknown>;
+    if(body.action==="publish_cancellation_policy"){
+      expect(input).toEqual({licenseId,policyId:"cancel_coverage",expectedVersion:0,enabled:true,approvalReference:"approval:policy"});
+      const policy={policy_id:"cancel_coverage",version:1,enabled:true,approval_reference:"approval:policy"};
+      Object.assign(data.bindings[0],policy);
+      return route.fulfill({status:200,json:{result:policy}});
+    }
+    if(body.action==="schedule_cancellation"){
+      expect(input).toMatchObject({licenseId,expectedRevision:1,effectiveAt,policyId:"cancel_coverage",policyVersion:1,
+        approvalReference:"approval:cancel",consentReference:"consent:customer"});
+      expect(input).not.toHaveProperty("invoiceId");
+      if(lost){lost=false;
+        data.cancellations=[{id:decisionId,license_id:licenseId,command_id:commandId,created_at:view.asOf,terms:input as unknown as typeof data.cancellations[number]["terms"]}];
+        view.commands=[{...uiCommand(),id:commandId,decision_id:decisionId,invoice_id:null,revision:2,lifecycleAction:"CANCEL",effectiveAt,next_apply_at:null}];
+        return route.fulfill({status:503,json:{error:"uncertain"}});
+      }
+      return route.fulfill({status:200,json:{result:{decisionId,commandId,state:"pending"}}});
+    }
+    if(body.action==="dispatch"){
+      expect(body.commandId).toBe(commandId);
+      Object.assign(view.commands[0],{state:"delivered",receipt:{revision:2,applied_at:view.asOf,projection_sha256:"b".repeat(64)}});
+      Object.assign(data.bindings[0],{lifecycle_status:"CANCELLED",last_revision:2});
+      return route.fulfill({status:200,json:{result:{commandId,state:"delivered",reviewRequired:null}}});
+    }
+    return route.fulfill({status:400,json:{error:"unexpected_fixture_action"}});
+  }});
+  const section=page.getByRole("region",{name:"Cancelamento contratual governado"});
+  await section.getByLabel("Licença para cancelamento").selectOption(licenseId);
+  await section.getByLabel("Identificador da política").fill("cancel_coverage");
+  await section.getByLabel("Autorizar cancelamento somente após o fim da cobertura paga").check();
+  await section.getByLabel("Referência da aprovação FM").fill("approval:policy");
+  await section.getByRole("button",{name:"Revisar operação contratual"}).click();
+  await section.getByLabel("Senha FM para cancelamento").fill("test-only-password");
+  await section.getByRole("button",{name:"Confirmar operação contratual"}).click();
+  await expect(section.getByText("Revisão da política registrada.",{exact:false})).toBeVisible();
+  await section.getByLabel("Operação contratual").selectOption("schedule");
+  await section.getByLabel("Data efetiva de cancelamento (UTC)").fill("2026-12-31T12:00");
+  await section.getByLabel("Referência do consentimento do cliente").fill("consent:customer");
+  await section.getByLabel("Referência da aprovação FM").fill("approval:cancel");
+  await section.getByRole("button",{name:"Revisar operação contratual"}).click();
+  await expect(section.getByLabel("Senha FM para cancelamento")).toHaveCount(0);
+  expect(writes).toHaveLength(1);
+  await section.getByLabel("Data efetiva de cancelamento (UTC)").fill("2027-01-01T12:00");
+  await section.getByRole("button",{name:"Revisar operação contratual"}).click();
+  await section.getByLabel("Senha FM para cancelamento").fill("test-only-password");
+  await section.getByRole("button",{name:"Confirmar operação contratual"}).click();
+  await expect(section.getByRole("alert")).toContainText("Resultado não confirmado");
+  await expect(section.getByLabel("Senha FM para cancelamento")).toHaveValue("");
+  await section.getByLabel("Senha FM para cancelamento").fill("new-test-only-password");
+  await section.getByRole("button",{name:"Repetir mesma operação contratual"}).click();
+  await expect(section.getByText("Cancelamento agendado:",{exact:false})).toBeVisible();
+  expect(writes[2].input).toEqual(writes[1].input);
+  await expect(page.getByText("Recibo ainda não confirmado.",{exact:true})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Revisar entrega",exact:true})).toHaveCount(0);
+  view.asOf=effectiveAt;
+  await page.getByRole("button",{name:"Atualizar consulta",exact:true}).click();
+  await page.getByRole("button",{name:"Revisar entrega",exact:true}).click();
+  await page.getByLabel("Senha da conta corporativa FM").fill("test-only-password");
+  await page.getByRole("button",{name:"Entregar licença",exact:true}).click();
+  await expect(page.getByText("Recibo de entrega registrado.",{exact:false})).toBeVisible();
+  expect(writes.map(w=>w.action)).toEqual(["publish_cancellation_policy","schedule_cancellation","schedule_cancellation","dispatch"]);
+  expect(await page.evaluate(()=>({local:localStorage.length,session:sessionStorage.length}))).toEqual({local:0,session:0});
+  expect(errors).toEqual(["Failed to load resource: the server responded with a status of 503 (Service Unavailable)"]);
+});

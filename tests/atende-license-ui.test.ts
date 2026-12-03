@@ -43,6 +43,20 @@ describe("Atende C04: display and action boundaries", () => {
     expect(commandActions(complete, command, true, uiNow + 300_001)).toEqual([]);
     expect(commandActions(complete, { ...command, state: "unknown", apply_attempts: 1 }, true, uiNow)).toEqual(["reconcile"]);
   });
+  it("C06 cancellation requires its own effective date independently of the retry timestamp",()=>{
+    const view=licenseUiFixture();view.capabilities.cancellationEnabled=true;
+    const command={...uiCommand(),invoice_id:null,lifecycleAction:"CANCEL" as const,effectiveAt:new Date(uiNow+1000).toISOString(),next_apply_at:null};
+    expect(commandActions(view,command,true,uiNow)).toEqual([]);
+    expect(commandActions(view,command,true,uiNow+1000)).toEqual(["dispatch"]);
+    expect(commandActions(view,{...command,effectiveAt:undefined},true,uiNow+1000)).toEqual([]);
+    expect(commandActions(view,{...command,next_apply_at:new Date(uiNow+2000).toISOString()},true,uiNow+1000)).toEqual([]);
+    const unknown={...command,state:"unknown",attempts:1,apply_attempts:1,last_not_found_at:view.asOf};
+    expect(commandActions(view,unknown,true,uiNow)).toEqual(["reconcile"]);
+    expect(commandActions(view,unknown,true,uiNow+1000)).toEqual(["reconcile","retry_exact"]);
+    view.capabilities.cancellationEnabled=false;
+    expect(commandActions(view,command,true,uiNow+1000)).toEqual([]);
+    expect(commandActions(view,unknown,true,uiNow+1000)).toEqual(["reconcile"]);
+  });
   it("allows fencing only an attempted uncertain expired suspension and never a blind retry",()=>{
     const view=licenseUiFixture();view.capabilities.suspensionEnabled=true;
     const cmd={...uiCommand("unknown"),lifecycleAction:"SUSPEND" as const,effectiveAt:new Date(uiNow-300001).toISOString(),

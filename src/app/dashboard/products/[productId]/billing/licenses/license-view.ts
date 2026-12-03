@@ -248,7 +248,7 @@ export function commandActions(view: AtendeLicenseView, command: LicenseCommandV
   if (!canWrite || !view.capabilities.deliveryEnabled) return [];
   const applyAvailable = command.apply_attempts < view.capabilities.maxApplyAttempts && due(command.next_apply_at, now);
   const receiptAvailable = command.readback_attempts < view.capabilities.maxReceiptAttempts && due(command.next_receipt_at, now);
-  if (command.state === "pending" && !command.review_required) return applyAvailable && (!command.lifecycleAction || (command.lifecycleAction==="CANCEL"?view.capabilities.cancellationEnabled:command.lifecycleAction==="MIGRATE_PLAN"?view.capabilities.migrationEnabled&&proofFresh(command.financialObservedAt??null,now)&&Date.parse(command.effectiveAt??"")<=now:["REACTIVATE","REFUND_REVOKE"].includes(command.lifecycleAction)?view.capabilities.restorationEnabled&&proofFresh(command.financialObservedAt??null,now)&&Date.parse(command.effectiveAt??"")<=now:view.capabilities.suspensionEnabled&&proofFresh(command.effectiveAt??null,now))) ? ["dispatch"] : [];
+  if (command.state === "pending" && !command.review_required) return applyAvailable && (!command.lifecycleAction || (command.lifecycleAction==="CANCEL"?view.capabilities.cancellationEnabled&&Date.parse(command.effectiveAt??"")<=now:command.lifecycleAction==="MIGRATE_PLAN"?view.capabilities.migrationEnabled&&proofFresh(command.financialObservedAt??null,now)&&Date.parse(command.effectiveAt??"")<=now:["REACTIVATE","REFUND_REVOKE"].includes(command.lifecycleAction)?view.capabilities.restorationEnabled&&proofFresh(command.financialObservedAt??null,now)&&Date.parse(command.effectiveAt??"")<=now:view.capabilities.suspensionEnabled&&proofFresh(command.effectiveAt??null,now))) ? ["dispatch"] : [];
   if (command.state === "processing") return receiptAvailable && command.lease_until && Date.parse(command.lease_until) <= now ? ["reconcile"] : [];
   const actions: ("reconcile" | "retry_exact" | "fence_suspension" | "fence_migration" | "fence_restoration")[] = receiptAvailable && ["unknown", "delivered", "blocked"].includes(command.state) ? ["reconcile"] : [];
   if(command.lifecycleAction==="REACTIVATE"||command.lifecycleAction==="REFUND_REVOKE"){
@@ -266,7 +266,7 @@ export function commandActions(view: AtendeLicenseView, command: LicenseCommandV
     return actions;
   }
   if(command.lifecycleAction==="CANCEL") {
-    if(view.capabilities.cancellationEnabled && command.state==="unknown" && !command.receipt && !command.review_required && command.apply_attempts>0 && applyAvailable && proofFresh(command.last_not_found_at,now))actions.push("retry_exact");
+    if(view.capabilities.cancellationEnabled && Date.parse(command.effectiveAt??"")<=now && command.state==="unknown" && !command.receipt && !command.review_required && command.apply_attempts>0 && applyAvailable && proofFresh(command.last_not_found_at,now))actions.push("retry_exact");
     return actions;
   }
   const decision = view.decisions.find(d => d.id === command.decision_id);

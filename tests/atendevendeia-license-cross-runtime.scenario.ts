@@ -232,6 +232,41 @@ describe('C04 actual Command sender ↔ Atende HTTPS + PostgreSQL + Firestore',(
   expect((await snapshot(f)).subscription).toEqual(applied.subscription);
  });
 
+ it('C06 worker refreshes expired renewal proof and delivers the original command over HTTPS and Firestore',async()=>{
+  const f=await fixture(),first=await queued(f);await service().dispatch(context,proof(),productId,first.commandId);
+  const next=await newInvoice({...f,start:f.end,end:new Date(Date.parse(f.end)+30*86400000).toISOString()});
+  await pool.query("UPDATE fmcc_billing_invoice SET period_end=$3 WHERE tenant_id=$1 AND id=$2",[tenant,next.invoiceId,next.end]);
+  let current=new Date(),applies=0;
+  const licenseId=first.request.license_id,auth=()=>({userId:context.userId,verifiedAt:current});
+  const svc=new AtendeNativeLicenseService(repository,paymentClient,new AtendeLicenseTransport({fetcher:async(input,init)=>{
+    const body=JSON.parse(String(init?.body));if(body.license_id===licenseId&&String(input).endsWith('/apply'))applies++;
+    return fetch(input,init);
+  }}),()=>current,{...env,FMCC_ATENDEVENDEIA_LIFECYCLE_JOBS_ENABLED:'true',
+    FMCC_ATENDEVENDEIA_LIFECYCLE_RECOVERY_ENABLED:'true',FMCC_ATENDEVENDEIA_LICENSE_RECONCILIATION_ENABLED:'true'});
+  const d=await svc.prepare(context,auth(),productId,{operationId:randomUUID(),invoiceId:next.invoiceId,sourceId,mappingId,
+    periodStart:next.start,periodEnd:next.end,providerCustomerRef:next.payer,sourceRef:'contract:synthetic-C04',
+    expectedProjectionSha256:null,adoptionReference:null,lifecycleOperation:'RENEW'});
+  const intent={operationId:randomUUID(),licenseId,runAt:current.toISOString(),expiresAt:new Date(current.getTime()+86400000).toISOString(),
+    approvalReference:'fixture:renewal-recovery',recoverExpired:true,operation:{kind:'RENEW_PROOF',decisionId:d.id}};
+  await svc.scheduleLifecycleJob(context,auth(),productId,intent);
+  const job=await repository.claimLifecycleJob(context,current);expect(job?.id).toBe(intent.operationId);
+  const q=await svc.verifyAndQueue(context,auth(),productId,d.id);expect(q.state).toBe('pending');
+  await repository.finishLifecycleJob(context,job!,current,null);
+  const commandId=q.commandId!,frozen=await outbox(commandId);
+  current=new Date(current.getTime()+300001);
+  try{
+    await control('set_domain_clock',{now:current.getTime()});
+    const run=await svc.runWorker();
+    expect(run.recovery).toEqual(expect.arrayContaining([expect.objectContaining({jobId:intent.operationId,state:'pending'})]));
+    expect(applies).toBe(0);expect((await snapshot(f)).receipts).toHaveLength(1);
+    expect(await outbox(commandId)).toMatchObject({id:frozen.id,body:frozen.body,body_sha256:frozen.body_sha256,invoice_id:next.invoiceId,attempts:0});
+    await svc.runWorker();
+    expect(applies).toBe(1);expect((await outbox(commandId)).state).toBe('delivered');
+    const remote=await snapshot(f);expect(remote.subscription).toMatchObject({periodEnd:next.end,status:'ACTIVE'});expect(remote.receipts).toHaveLength(2);
+    await svc.runWorker();expect(applies).toBe(1);
+    expect((await pool.query("SELECT count(*)::int n FROM fmcc_billing_invoice WHERE subscription_id=$1",[f.subscriptionId])).rows[0].n).toBe(2);
+  }finally{await control('set_domain_clock',{now:null});}
+ });
  it.each(['receipt','fence'] as const)('C06 native suspension preserves committed receipt via %s after lost ACK',async mode=>{
   const f=await fixture(false,1),initial=await queued(f);
   expect(await service().dispatch(context,proof(),productId,initial.commandId)).toMatchObject({state:'delivered',reviewRequired:null});

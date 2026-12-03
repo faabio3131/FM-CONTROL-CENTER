@@ -89,3 +89,22 @@ Baseline comprovada: Command `67b2dacc7ae9700a6bf8117a1b82b355c3cd4813`, seis ga
 | Revisão independente integral | Claude Code | pendente após construção verde |
 
 Não confundir recuperação de prova com segunda licença ou execução de reembolso; estorno integral confirmado é única revogação automática atualmente autorizada. Sem merge, deploy, flags, PSP real ou homologação externa. Próximo passo: validar novo HEAD, corrigir se necessário, reconciliar skips com gate isolado e finalizar matriz de aceite com evidências exatas; C07 bloqueada.
+
+## C06 — reconciliação de evidências e fechamento de lacunas (03/12/2026)
+
+Baseline `38e61d0dc28ced007e258cb23136c40df5d46a7c`: 6/6 SUCCESS, 53 commits à frente e zero atrás da main `1e855c8199ff65c21dc6862521999152419c383c`. Contraparte Atende #49 pinada `3971b45eb25c5b395b1639ee426994ef205cbb30`, Project Validation 47018882339 SUCCESS (gate fiscal separado SKIPPED). Jobs e logs consultados.
+
+| Gate | Execução da baseline | Evidência |
+|---|---|---|
+| Foundation | [47041826302](https://github.com/faabio3131/FM-CONTROL-CENTER/actions/runs/47041826302) | 1810 regressão, 26 Playwright, lint, tipos, schema, migrations, build, smoke, imagem sem segredos, scan e audit runtime |
+| Cognitive | [47041826438](https://github.com/faabio3131/FM-CONTROL-CENTER/actions/runs/47041826438) | 56 dirigidos, 1810 regressão, diff check, build e audit runtime |
+| PostgreSQL | [47041826286](https://github.com/faabio3131/FM-CONTROL-CENTER/actions/runs/47041826286) | 40 nativos, 6 preflight, 3 consolidação; demais suites isoladas e rollback aprovados |
+| C04 | [47041826248](https://github.com/faabio3131/FM-CONTROL-CENTER/actions/runs/47041826248) | 22 protocolo, 19 HTTPS/PostgreSQL/Firestore |
+| C08 | [47041826331](https://github.com/faabio3131/FM-CONTROL-CENTER/actions/runs/47041826331) | 33 protocolo/atomicidade, 6 integração bilateral |
+| F21 | [47041826249](https://github.com/faabio3131/FM-CONTROL-CENTER/actions/runs/47041826249) | 22 adversariais, backup/restore e auditoria fail-closed |
+
+Os 30 skips da regressão correspondem a nove suítes executadas separadamente no PG isolado: IRON ativação (9), Cakto integração (1), Atende preflight (6), IRON upgrade (1), IRON atomic reconciliation (5), IRON AI credit (1), lifecycle intent (3), IRON trial (1), lifecycle review (3). Não somar skips à regressão. Audit runtime reportou zero vulnerabilidades; instalação completa reportou 8 (7 moderadas e 1 crítica), sem relatório detalhado dos advisories nestes logs. Não afirmar segurança integral da árvore de desenvolvimento; investigar a dependência e alcance separadamente antes do parecer final.
+
+Revisão de cobertura encontrou ausência de jornada Playwright dedicada ao cancelamento e ausência de cenário integrado do worker de renovação com prova expirada. Acrescentados ambos, preservando a infraestrutura sintética existente. Interface de cancelamento agora exige a data efetiva contratual mesmo se next_apply_at estiver ausente ou anterior; a autoridade de backend já bloqueia aplicação antecipada. Teste unitário cobre fronteira temporal, flag, retry e leitura de recibo. Nova CI requerida; a matriz acima comprova somente a baseline, não estes novos testes.
+
+Escopo: refund confirmado integral e revogação, sem criação de devolução real; política de estorno parcial/chargeback segue revisão, não inferir direitos. Não declarar BUILD_COMPLETE_INTERNAL_GREEN antes do novo HEAD verde, reconciliação de evidências e avaliação do risco de dependências. Certificação Claude Code final, PRs Draft, sem merge/deploy, C07 bloqueada.
