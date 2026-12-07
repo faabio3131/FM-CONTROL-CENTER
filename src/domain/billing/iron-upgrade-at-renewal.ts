@@ -1,9 +1,16 @@
 /**
- * IRON plan changes (FM commercial decision, 27/11/2026): upgrades only, and the
- * new plan is bought for the next cycle. The gym pays the higher plan's full
- * price through its own Cakto checkout during the last days before renewal;
- * the paid period starts when the current paid period ends, so no day is lost
- * and no proration or difference charge exists. Downgrades are not offered.
+ * IRON plan changes (FM commercial decision, 27/11/2026, addendum):
+ * Upgrades only, for a higher-priced plan within the same billing interval,
+ * bought at full price through Cakto in the last 5 days before renewal.
+ * After verified payment reconciliation, the higher plan's entitlements are
+ * activated immediately in IRON; the superseded plan's recurrence is stopped.
+ * The new paid period starts at superseded.paidThrough (the previous period's
+ * end), preserving prepaid days without proration or a difference charge.
+ * Downgrades and cross-interval changes are not offered.
+ *
+ * Billing intervals are calendar months (1 or 12), not fixed 30/365-day spans.
+ * This function only validates upgrade eligibility; payment, the outbox,
+ * entitlement transition and provider cancellation are governed separately.
  */
 export const IRON_UPGRADE_WINDOW_DAYS = 5;
 const DAY = 86_400_000;
