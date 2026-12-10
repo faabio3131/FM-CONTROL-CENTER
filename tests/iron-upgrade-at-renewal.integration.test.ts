@@ -93,7 +93,8 @@ describe("IRON upgrade at renewal (disposable PostgreSQL)", () => {
     const abandoned = (await pool.query("INSERT INTO fmcc_billing_subscription(tenant_id,product_id,customer_id,plan_code,status,supersedes_subscription_id,created_at) VALUES($1,$2,$3,'IRON_GROWTH_M_2026','cancelled',$4,now()+interval '1 second') RETURNING id",
       [tenant, productId, ids.customer, ids.start])).rows[0].id;
     expect((await repo.readIronCommerceCustomer(tenant, productId, gym)).subscription?.id).toBe(ids.start);
-    await pool.query("DELETE FROM fmcc_billing_subscription WHERE tenant_id=$1 AND id=$2", [tenant, abandoned]);
+    // Keep the unpaid terminal history; it must not block the new paid upgrade.
+    expect(abandoned).toBeTruthy();
 
     await expect(prepare("IRON_GROWTH_M_2026")).rejects.toThrow("billing.iron_upgrade_window_not_open");
     await expect(prepare("IRON_BASIC_M_2026")).rejects.toThrow("billing.iron_upgrade_not_allowed");

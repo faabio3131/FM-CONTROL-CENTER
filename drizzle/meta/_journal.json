@@ -204,6 +204,13 @@
       "when": 1796091402223,
       "tag": "0028_atende_native_license_consolidation",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1796929200000,
+      "tag": "0029_iron_financial_scope_invariants",
+      "breakpoints": true
     }
   ]
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import pg from "pg";
 import { assertBillingCertificationDatabase } from "./assert-billing-certification-db.mjs";
 assertBillingCertificationDatabase();
@@ -66,6 +66,41 @@ try {
     ]],
   );
   assert.equal(creditConstraints.rowCount,4,"IRON credit price, idempotency or paid binding constraints absent");
+  // Actual PostgreSQL constraints, not just source regex. Fixture always rolls back.
+  await client.query("BEGIN");
+  try {
+    const scope="ci-invariants-"+randomUUID();
+    const product=(await client.query("INSERT INTO fmcc_product_definition(tenant_id,slug,name) VALUES($1,'iron','CI') RETURNING id",[scope])).rows[0].id;
+    const customer=(await client.query("INSERT INTO fmcc_billing_customer(tenant_id,external_customer_id) VALUES($1,'ci') RETURNING id",[scope])).rows[0].id;
+    const secondCustomer=(await client.query("INSERT INTO fmcc_billing_customer(tenant_id,external_customer_id) VALUES($1,'ci-2') RETURNING id",[scope])).rows[0].id;
+    const account=(await client.query("INSERT INTO fmcc_billing_gateway_account(tenant_id,provider,environment,label,secret_ref) VALUES($1,'cakto','sandbox','ci','env://CI') RETURNING id",[scope])).rows[0].id;
+    const source=(await client.query("INSERT INTO fmcc_billing_subscription(tenant_id,product_id,customer_id,plan_code,status) VALUES($1,$2,$3,'START','active') RETURNING id",[scope,product,customer])).rows[0].id;
+    async function rejected(statement,params,code,constraint) {
+      await client.query("SAVEPOINT denied");
+      try {
+        await assert.rejects(client.query(statement,params), e=>e.code===code&&(!constraint||e.constraint===constraint));
+      } finally { await client.query("ROLLBACK TO SAVEPOINT denied"); await client.query("RELEASE SAVEPOINT denied"); }
+    }
+    await rejected("UPDATE fmcc_billing_subscription SET supersedes_subscription_id=id WHERE id=$1",[source],"23514","fmcc_billing_sub_no_self_ck");
+    const addUpgrade=(status,customerId=customer)=>client.query("INSERT INTO fmcc_billing_subscription(tenant_id,product_id,customer_id,plan_code,status,supersedes_subscription_id) VALUES($1,$2,$3,'GROWTH',$4,$5) RETURNING id",[scope,product,customerId,status,source]);
+    await rejected("INSERT INTO fmcc_billing_subscription(tenant_id,product_id,customer_id,plan_code,supersedes_subscription_id) VALUES($1,$2,$3,'GROWTH',$4)",[scope,product,secondCustomer,source],"23503","fmcc_billing_sub_superseded_scope_fk");
+    await addUpgrade("cancelled");
+    const upgrade=(await addUpgrade("pending")).rows[0].id;
+    await rejected("INSERT INTO fmcc_billing_subscription(tenant_id,product_id,customer_id,plan_code,supersedes_subscription_id) VALUES($1,$2,$3,'GROWTH',$4)",[scope,product,customer,source],"23505","fmcc_billing_sub_one_upgrade_uq");
+    const invoice=(await client.query("INSERT INTO fmcc_billing_invoice(tenant_id,product_id,customer_id,subscription_id,gateway_account_id,amount_minor) VALUES($1,$2,$3,$4,$5,29700) RETURNING id",[scope,product,customer,upgrade,account])).rows[0].id;
+    await rejected("INSERT INTO fmcc_billing_iron_entitlement_outbox(tenant_id,product_id,invoice_id,subscription_id,event_type,idempotency_key) VALUES($1,$2,$3,$4,'LICENSE_ACTIVATE','wrong')",[scope,product,invoice,source],"23503","fmcc_iron_outbox_invoice_scope_fk");
+    await rejected("INSERT INTO fmcc_billing_iron_entitlement_outbox(tenant_id,product_id,invoice_id,subscription_id,event_type,idempotency_key,status) VALUES($1,$2,$3,$4,'LICENSE_ACTIVATE','bad-lease','processing')",[scope,product,invoice,upgrade],"23514","fmcc_iron_outbox_lease_ck");
+    await rejected("INSERT INTO fmcc_billing_gateway_event(tenant_id,gateway_account_id,external_event_id,status) VALUES($1,$2,'bad','processing')",[scope,account],"23514","fmcc_billing_gateway_event_lease_ck");
+    const args=[scope,product,randomUUID(),randomUUID(),randomUUID(),"a".repeat(64)];
+    const request="INSERT INTO fmcc_iron_plan_change_request(tenant_id,product_id,gym_id,source_subscription_id,requested_by,target_plan,renewal_at,terms_hash,quote,status) VALUES($1,$2,$3,$4,$5,'GROWTH','2026-12-31T00:00:00Z',$6,'{}',$7) RETURNING id";
+    await client.query(request,[...args,"expired"]);
+    const pending=(await client.query(request,[...args,"awaiting_authorization"])).rows[0].id;
+    await rejected("UPDATE fmcc_iron_plan_change_request SET status='typo' WHERE id=$1",[pending],"23514","fmcc_iron_plan_change_status_ck");
+    // Existing history remains; the partial index never permits a concurrent live request.
+    await rejected(request,[...args,"awaiting_authorization"],"23505");
+    assert.equal((await client.query("SELECT count(*)::int n FROM fmcc_iron_plan_change_request WHERE tenant_id=$1",[scope])).rows[0].n,2);
+    console.log("PASS IRON scope, lease, abandoned upgrade and expired sandbox request constraints");
+  } finally { await client.query("ROLLBACK"); }
   // Verify that a real PostgreSQL transaction rolls back on failure.
   await client.query("BEGIN");
   await client.query("INSERT INTO fmcc_billing_customer (tenant_id, external_customer_id) VALUES ($1,$2)", ["homologation", "ci-rollback-probe"]);

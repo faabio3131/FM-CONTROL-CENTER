@@ -50,7 +50,7 @@ export async function POST(request: Request) {
       INSERT INTO fmcc_iron_plan_change_request
         (tenant_id,product_id,gym_id,source_subscription_id,requested_by,target_plan,renewal_at,terms_hash,quote)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-      ON CONFLICT (tenant_id,product_id,gym_id,source_subscription_id,renewal_at)
+      ON CONFLICT (tenant_id,product_id,gym_id,source_subscription_id,renewal_at) WHERE status <> 'expired'
       DO UPDATE SET terms_hash=EXCLUDED.terms_hash
       WHERE fmcc_iron_plan_change_request.terms_hash=EXCLUDED.terms_hash
       RETURNING id,status`, [tenant, product, gymId, expectedSubscriptionId, actorId, targetPlanCode,
