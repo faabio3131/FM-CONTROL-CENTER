@@ -54,7 +54,7 @@ export function alertAutomationEnv() {
 }
 
 /** Each financial worker owns a distinct capability token, never the alert scheduler token. */
-export function ironFinancialWorkerSecret(capability: "credits" | "entitlements" | "readback", env: NodeJS.ProcessEnv = process.env): string {
+export function ironFinancialWorkerSecret(capability: "credits" | "entitlements" | "readback", env: Readonly<Record<string, string | undefined>> = process.env): string {
   const keys = {
     credits: "FMCC_IRON_CREDIT_WORKER_SECRET",
     entitlements: "FMCC_IRON_ENTITLEMENT_WORKER_SECRET",
