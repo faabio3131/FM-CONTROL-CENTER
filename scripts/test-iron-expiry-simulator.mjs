@@ -5,6 +5,7 @@ import test from 'node:test';
 import { Sandbox } from '../tests/fixtures/iron-plan-change-sandbox.mjs';
 import { quoteIronPlanChange } from '../src/application/billing/iron-plan-change-quote.ts';
 
+// LEGACY SANDBOX ONLY, not evidence for commercial rule #317.
 // The worker uses the injected SQLite invoice provider here. Fail if it attempts
 // to post a renewal or consult the PostgreSQL ledger in either unpaid scenario.
 const hooks = registerHooks({ resolve(specifier, context, next) {

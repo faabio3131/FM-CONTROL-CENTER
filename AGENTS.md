@@ -379,3 +379,6 @@ Reconciliado paidThrough após reversão, prova histórica da primeira cobrança
 
 ### 10/12/2026 — IRON, isolamento de automação financeira
 Créditos, entitlements e READ Cakto exigem três capacidades de máquina distintas, sem fallback ao scheduler de alertas. Rotinas agendadas restringem destino ao host canônico e não imprimem corpo de resposta. Gate de entitlement valida também resultado do cancelamento de recorrência antiga. Configuração física conjunta dos três tokens no Vault/runtime e secrets GitHub é obrigatória antes de habilitação; não configurada por este delta. CI deve testar negativas de autorização e regra #317. Não antecipar revisão independente antes do fechamento interno integral.
+
+### Regra #317 — especificação de evidência
+O verificador CLI de Start→Growth aceita somente cobrança integral na janela vigente, competência preservada, liquidação e cancelamento verificados e ausência de cobrança duplicada. Regressões históricas de diferencial/downgrade continuam exclusivamente no fixture SQLite, sem valor de homologação comercial. Não aceitar a aprovação desse fixture como prova da política #317.

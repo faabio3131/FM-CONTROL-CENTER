@@ -30,3 +30,5 @@ Reembolso da última competência recalcula a vigência paga remanescente sem ap
 
 ### Isolamento de capacidades agendadas
 Cada rota usa token exclusivo: `FMCC_IRON_CREDIT_WORKER_SECRET`, `FMCC_IRON_ENTITLEMENT_WORKER_SECRET`, `FMCC_IRON_CAKTO_READBACK_WORKER_SECRET`. O workflow correspondente usa apenas seu segredo. Provisionar valores diferentes e verificar operação em homologação antes da promoção; não copiar o token de alertas. Falha/ausência de configuração deve impedir operações. Cancelamento de recorrência anterior tem resultado validado separadamente, inclusive `failed` e `not_configured`. Este delta não altera credenciais reais nem ativa rotinas externas.
+
+O script `scripts/verify-iron-plan-change.mjs` valida consistência de extratos normalizados conforme #317 (não prova sua autenticidade). A antiga verificação de diferença reside apenas em fixture histórico para regressão de sandbox; nunca usar como critério comercial.
