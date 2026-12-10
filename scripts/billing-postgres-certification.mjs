@@ -99,7 +99,26 @@ try {
     // Existing history remains; the partial index never permits a concurrent live request.
     await rejected(request,[...args,"awaiting_authorization"],"23505");
     assert.equal((await client.query("SELECT count(*)::int n FROM fmcc_iron_plan_change_request WHERE tenant_id=$1",[scope])).rows[0].n,2);
-    console.log("PASS IRON scope, lease, abandoned upgrade and expired sandbox request constraints");
+    const otherProduct=(await client.query("INSERT INTO fmcc_product_definition(tenant_id,slug,name) VALUES($1,'vende-test','CI Vende') RETURNING id",[scope])).rows[0].id;
+    const otherAccount=(await client.query("INSERT INTO fmcc_billing_gateway_account(tenant_id,provider,environment,label,secret_ref) VALUES($1,'asaas','sandbox','other','env://CI') RETURNING id",[scope])).rows[0].id;
+    const payment="INSERT INTO fmcc_billing_provider_payment(tenant_id,invoice_id,gateway_account_id,external_payment_id) VALUES($1,$2,$3,'test')";
+    await rejected(payment,[scope,invoice,otherAccount],"23503","fmcc_billing_payment_invoice_gateway_fk");
+    await client.query(payment,[scope,invoice,account]);
+    const command="INSERT INTO fmcc_billing_command_request(tenant_id,product_id,idempotency_key,action,payload_hash,result_invoice_id) VALUES($1,$2,'ci-command','prepare_subscription_invoice',$3,$4)";
+    await rejected(command,[scope,otherProduct,"a".repeat(64),invoice],"23503","fmcc_billing_command_invoice_product_fk");
+    await client.query(command,[scope,product,"a".repeat(64),invoice]);
+    const claim="INSERT INTO fmcc_billing_iron_issue_claim(tenant_id,product_id,invoice_id,gateway_account_id,external_customer_id,external_reference) VALUES($1,$2,$3,$4,'customer','ci')";
+    await rejected(claim,[scope,otherProduct,invoice,account],"23503","fmcc_iron_issue_invoice_scope_fk");
+    await rejected(claim,[scope,product,invoice,otherAccount],"23503","fmcc_iron_issue_invoice_scope_fk");
+    await client.query(claim,[scope,product,invoice,account]);
+    const vende="INSERT INTO fmcc_billing_vende_license_outbox(tenant_id,product_id,invoice_id,subscription_id,external_tenant_id,plan_code,plan_revision,actor_id,approved_at) VALUES($1,$2,$3,$4,'tenant-ci','legacy-code',1,'ci',now())";
+    await rejected(vende,[scope,otherProduct,invoice,upgrade],"23503","fmcc_vende_license_outbox_invoice_scope_fk");
+    await rejected(vende,[scope,product,invoice,source],"23503","fmcc_vende_license_outbox_invoice_scope_fk");
+    // A different SaaS plan code is intentionally supported by its own authority.
+    const otherSubscription=(await client.query("INSERT INTO fmcc_billing_subscription(tenant_id,product_id,customer_id,plan_code) VALUES($1,$2,$3,'different-catalog-code') RETURNING id",[scope,otherProduct,customer])).rows[0].id;
+    const otherInvoice=(await client.query("INSERT INTO fmcc_billing_invoice(tenant_id,product_id,customer_id,subscription_id,gateway_account_id,amount_minor) VALUES($1,$2,$3,$4,$5,1990) RETURNING id",[scope,otherProduct,customer,otherSubscription,otherAccount])).rows[0].id;
+    await client.query(vende,[scope,otherProduct,otherInvoice,otherSubscription]);
+    console.log("PASS IRON scope, lease, renewal and shared invoice/provider/product constraints");
   } finally { await client.query("ROLLBACK"); }
   // Verify that a real PostgreSQL transaction rolls back on failure.
   await client.query("BEGIN");

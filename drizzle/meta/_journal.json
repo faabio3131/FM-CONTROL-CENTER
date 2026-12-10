@@ -211,6 +211,13 @@
       "when": 1796929200000,
       "tag": "0029_iron_financial_scope_invariants",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1796936400000,
+      "tag": "0030_billing_shared_invoice_scope",
+      "breakpoints": true
     }
   ]
 }
