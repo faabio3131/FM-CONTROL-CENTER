@@ -30,6 +30,24 @@ describe("native Asaas GET financial authority", () => {
     { value: "10.00" }, { currency: "USD" }, { deleted: true }, { billingType: "UNKNOWN" }])("rejects mismatched payment evidence %j", async changed => {
     await expect(adapter({ ...payment, ...changed }).client.read(paymentScope, expectation)).rejects.toThrow("atende.payment_readback_unavailable");
   });
+  it("requires the exact sum of completed refunds in addition to terminal REFUNDED status",async()=>{
+    const done=(value:number,dateCreated:string,endToEndIdentifier?:string)=>({status:"DONE",value,dateCreated,...(endToEndIdentifier?{endToEndIdentifier}:{})});
+    const date="2026-12-02 12:00:00";
+    for(const refunds of [[done(10,date)],[done(4,date,"r1"),done(6,date,"r2")],
+      [done(10,date),{status:"CANCELLED",value:10}]]){
+      await expect(adapter({...payment,status:"REFUNDED",refunds}).client.read(paymentScope,expectation)).resolves.toBe("reversed_verified");
+    }
+    for(const refunds of [undefined,null,[],[done(4,date)],[{status:"PENDING",value:10}],
+      [{status:"CANCELLED",value:10}],[done(4,date),{status:"PENDING",value:6}],[done(5,date),done(5,date)],
+      [done(5,date,"dup"),done(5,"2026-12-02 12:01:00","dup")],[done(10.01,date)],[done(10,date),done(1,date,"extra")],
+      [{status:"DONE",value:"10"}],[{status:"DONE",value:10.001}]]){
+      await expect(adapter({...payment,status:"REFUNDED",refunds}).client.read(paymentScope,expectation)).resolves.toBe("needs_attention");
+    }
+    for(const status of ["PARTIALLY_REFUNDED","REFUND_IN_PROGRESS","REFUND_REQUESTED","CHARGEBACK_REQUESTED","CHARGEBACK_DISPUTE","AWAITING_CHARGEBACK_REVERSAL"]){
+      await expect(adapter({...payment,status,refunds:[done(10,date)]}).client.read(paymentScope,expectation)).resolves.toBe("needs_attention");
+    }
+    await expect(adapter({...payment,status:"REFUNDED",chargeback:{},refunds:[done(10,date)]}).client.read(paymentScope,expectation)).resolves.toBe("needs_attention");
+  });
   it("invalidates disputes, partial refunds, wrong provider and oversized responses", async () => {
     for (const changed of [{ chargeback: {} }, { refunds: [{ value: 1 }] }]) {
       await expect(adapter({ ...payment, ...changed }).client.read(paymentScope, expectation)).resolves.toBe("needs_attention");
@@ -59,4 +77,23 @@ describe("native Asaas GET financial authority", () => {
     await expect(client.read(paymentScope, { ...expectation, currency: "USD" })).rejects.toThrow("atende.payment_readback_unavailable");
     expect(secrets).not.toHaveBeenCalled(); expect(http).not.toHaveBeenCalled();
   });
+  it("accepts unpaid evidence only for the exact supplied contractual due date", async () => {
+    const dueDate = "2026-12-07";
+    const expected = {...expectation, dueDate};
+    for (const status of ["PENDING", "OVERDUE"]) {
+      await expect(adapter({...payment, status, dueDate}).client.read(paymentScope, expected)).resolves.toBe("unpaid_verified");
+    }
+    for (const date of [undefined, null, "2026-12-08", "2026-12-07T00:00:00Z"]) {
+      await expect(adapter({...payment, status: "OVERDUE", dueDate: date}).client.read(paymentScope, expected))
+        .rejects.toThrow("atende.payment_readback_unavailable");
+    }
+  });
+  it.each(["2026-02-30", "2026-13-01", "2026-1-01", "2026-12-07T00:00:00Z"])(
+    "rejects impossible or non-civil canonical dates before I/O: %s", async dueDate => {
+      const {client, http, secrets} = adapter(payment);
+      await expect(client.read(paymentScope, {...expectation, dueDate})).rejects.toThrow("atende.payment_readback_unavailable");
+      expect(http).not.toHaveBeenCalled();
+      expect(secrets).not.toHaveBeenCalled();
+    });
+
 });

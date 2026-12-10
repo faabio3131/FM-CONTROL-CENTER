@@ -4,10 +4,10 @@ import { isAbsolute, normalize } from "node:path";
 import { PinnedHttpsLicenseNetwork } from "./atende-license-network";
 import { deny, validateNativeLicenseSource, type NativeLicenseSource } from "@/domain/billing/atende-native-license";
 import {
-  COMMAND_LICENSE_LIMITS, COMMAND_LICENSE_RECEIPT_SCHEMA, commandLicenseCanonicalJson, commandLicensePath,
+  COMMAND_LICENSE_LIMITS, COMMAND_LICENSE_RECEIPT_SCHEMA, COMMAND_LICENSE_TRANSITION_SCHEMA, commandLicenseCanonicalJson, commandLicensePath,
   commandLicenseRequestSignature, commandLicenseResponseSignature, commandLicenseSha256,
-  licenseExact, licenseId, licenseIso, licenseObject, parseCommandLicenseApplyBody, parseCommandLicenseJson,
-  parseCommandLicenseResponse, type CommandLicenseApplyRequest, type CommandLicenseKind, type CommandLicenseResult,
+  licenseExact, licenseId, licenseIso, licenseObject, parseCommandLicenseMutationBody, parseCommandLicenseJson,
+  parseCommandLicenseResponse, type CommandLicenseMutationRequest, type CommandLicenseKind, type CommandLicenseResult,
 } from "@/domain/integration/atendevendeia-license-contract";
 
 export const ATENDE_LICENSE_SENDER_SCHEMA = "atendevendeia.command.license.sender-bindings.v1";
@@ -104,12 +104,13 @@ export class AtendeLicenseTransport implements AtendeLicenseTransportPort {
   } = {}) {}
   async exchange(kind: CommandLicenseKind, source: NativeLicenseSource, immutableApplyBody: string,
     revalidate: (postIO?: boolean) => Promise<void>): Promise<CommandLicenseResult> {
-    const apply: CommandLicenseApplyRequest = parseCommandLicenseApplyBody(Buffer.from(immutableApplyBody));
+    const apply: CommandLicenseMutationRequest = parseCommandLicenseMutationBody(Buffer.from(immutableApplyBody));
     validateNativeLicenseSource(source);
     if (apply.scope.command_tenant_id !== source.tenant_id || apply.scope.command_product_id !== source.product_id ||
       apply.scope.command_source_id !== source.id) deny("transport_scope_invalid", 403);
     const bodyHash = commandLicenseSha256(immutableApplyBody);
-    const rawBody = kind === "apply" ? immutableApplyBody : commandLicenseCanonicalJson({
+    if(kind==="fence"&&(apply.schema_version!==COMMAND_LICENSE_TRANSITION_SCHEMA||!["SUSPEND","MIGRATE_PLAN","REACTIVATE","REFUND_REVOKE"].includes(apply.action)))deny("suspension_fence_denied");
+    const rawBody = kind !== "receipt" ? immutableApplyBody : commandLicenseCanonicalJson({
       schema_version: COMMAND_LICENSE_RECEIPT_SCHEMA, product_code: "ATENDEVENDEIA", command_id: apply.command_id,
       scope: apply.scope, license_id: apply.license_id, body_sha256: bodyHash,
     });
@@ -169,7 +170,8 @@ export class AtendeLicenseTransport implements AtendeLicenseTransportPort {
       // A signed error is still not evidence that apply did not commit remotely.
       if (response.status !== 200) deny("remote_outcome_unknown", 503);
       const result = parseCommandLicenseResponse(raw, { kind, scope: apply.scope, commandId: apply.command_id,
-        nonce, licenseId: apply.license_id, bodySha256: bodyHash, revision: apply.revision });
+        nonce, licenseId: apply.license_id, bodySha256: bodyHash, revision: apply.revision,
+        expectedRevision:apply.expected_revision,expectedProjectionSha256:apply.expected_projection_sha256??undefined });
       if (bindings.resolve(source).fingerprint !== authority.fingerprint) deny("private_binding_changed", 503);
       await revalidate(true); alive();
       if (bindings.resolve(source).fingerprint !== authority.fingerprint) deny("private_binding_changed", 503);

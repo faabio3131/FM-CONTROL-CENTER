@@ -57,13 +57,15 @@ export function parseAtendeMapping(value: unknown): AtendeMappingInput {
 }
 export interface AtendePrepareInput {
   operationId: string; invoiceId: string; sourceId: string; mappingId: string;
+  lifecycleOperation?: "RENEW";
   periodStart: string; periodEnd: string; providerCustomerRef: string; sourceRef: string;
   expectedProjectionSha256: string | null;
   adoptionReference: { adoption_id: string; version: number } | null;
 }
 export function parseAtendePrepare(value: unknown): AtendePrepareInput {
   if (!licenseObject(value) || !licenseExact(value, ["operationId", "invoiceId", "sourceId", "mappingId",
-    "periodStart", "periodEnd", "providerCustomerRef", "sourceRef", "expectedProjectionSha256", "adoptionReference"]) ||
+    "periodStart", "periodEnd", "providerCustomerRef", "sourceRef", "expectedProjectionSha256", "adoptionReference", ...(Object.hasOwn(value,"lifecycleOperation")?["lifecycleOperation"]:[])]) ||
+    (Object.hasOwn(value,"lifecycleOperation")&&value.lifecycleOperation!=="RENEW") ||
     ![value.operationId, value.invoiceId, value.sourceId, value.mappingId].every(licenseUuid) ||
     !licenseIso(value.periodStart) || !licenseIso(value.periodEnd) || value.periodStart >= value.periodEnd ||
     typeof value.providerCustomerRef !== "string" || !/^cus_[A-Za-z0-9_-]{1,128}$/.test(value.providerCustomerRef) ||
@@ -73,6 +75,7 @@ export function parseAtendePrepare(value: unknown): AtendePrepareInput {
   if (adoption !== null && (!licenseObject(adoption) || !licenseExact(adoption, ["adoption_id", "version"]) ||
     !licenseId(adoption.adoption_id) || !Number.isSafeInteger(adoption.version) || (adoption.version as number) < 1))
     deny("adoption_invalid", 400);
+  if(value.lifecycleOperation==="RENEW"&&(adoption!==null||value.expectedProjectionSha256!==null))deny("renewal_terms_invalid",400);
   if ((adoption === null) !== (value.expectedProjectionSha256 === null)) deny("adoption_invalid", 400);
   return value as unknown as AtendePrepareInput;
 }
@@ -97,19 +100,23 @@ export function validateNativeLicenseSource(source: NativeLicenseSource): string
   return url.origin;
 }
 
-/** C04 deliberately has no grace, reactivation, plan changes or implied month. */
+/** C04 is unchanged. Explicit C06 renewal may reach an existing ACTIVE
+ * commercial subscription after natural expiration, with contiguous paid coverage.
+ * No grace, new charge, reactivation or implicit month. */
 export function projectAtendePaidPeriod(input: {
   paidStart: string; paidEnd: string; lastRevision: number;
-  currentStart: string | null; currentEnd: string | null;
+  currentStart: string | null; currentEnd: string | null; renewal?: boolean;
 }, now: Date): { start: string; end: string } {
   if (!licenseIso(input.paidStart) || !licenseIso(input.paidEnd) || input.paidStart >= input.paidEnd)
     deny("period_invalid", 400);
   const current = now.toISOString();
+  if(!Number.isSafeInteger(input.lastRevision)||input.lastRevision<0)deny("period_invalid",400);
   if (input.lastRevision === 0) {
+    if(input.renewal)deny("renewal_existing_license_required");
     if (input.paidStart > current || input.paidEnd <= current) deny("initial_period_not_current");
     return { start: input.paidStart, end: input.paidEnd };
   }
-  if (!input.currentStart || !input.currentEnd || input.currentStart > current || input.currentEnd <= current ||
+  if (!licenseIso(input.currentStart) || !licenseIso(input.currentEnd) || input.currentStart>=input.currentEnd || input.currentStart > current || (!input.renewal&&input.currentEnd <= current) || (input.renewal&&input.paidEnd<=current) ||
     input.paidStart !== input.currentEnd || input.paidEnd <= input.currentEnd) deny("same_plan_active_extension_required");
   return { start: input.currentStart, end: input.paidEnd };
 }

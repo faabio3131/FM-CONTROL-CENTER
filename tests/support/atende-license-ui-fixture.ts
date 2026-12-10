@@ -14,7 +14,8 @@ export function licenseUiFixture(): AtendeLicenseView {
     asOf: new Date(uiNow).toISOString(),
     deliveryTotals: { pending: 0, processing: 0, unknown: 0, delivered: 0, blocked: 0 },
     truncated: { mappings: false, decisions: false, commands: false },
-    capabilities: { deliveryEnabled: true, verificationEnabled: true, workerEnabled: false, maxApplyAttempts: 3, maxReceiptAttempts: 12 },
+    capabilities: { deliveryEnabled: true, verificationEnabled: true, workerEnabled: false, renewalInvoiceEnabled: false, cancellationEnabled:false, maxApplyAttempts: 3, maxReceiptAttempts: 12 },
+    lifecycle:{bindings:[],cancellations:[],truncated:false},
     options: {
       plans: [
         { id: uiId(2), planCode: "BASIC_MONTHLY", name: "Oferta Básica", amountMinor: "19900", currency: "BRL", interval: "monthly", status: "active" },

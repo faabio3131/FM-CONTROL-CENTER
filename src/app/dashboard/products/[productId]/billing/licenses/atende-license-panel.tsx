@@ -8,6 +8,12 @@ import {
   proofLabels, proofOutcomeLabels, readActionResult, readAtendeLicenseView, utcInput, type AtendeLicenseView, type LicenseAction,
 } from "./license-view";
 import styles from "./licenses.module.css";
+import { RenewalInvoicePanel } from "./renewal-invoice-panel";
+import { CancellationPanel } from "./cancellation-panel";
+import { SuspensionPanel } from "./suspension-panel";
+import { MigrationPanel } from "./migration-panel";
+import { RestorationPanel } from "./restoration-panel";
+import { LifecycleJobsPanel } from "./lifecycle-jobs-panel";
 
 type SourceAction = { action: "register_source"; name: string; origin: string };
 type Review = { request: LicenseAction | SourceAction; title: string; details: { label: string; value: string }[]; attempted: boolean };
@@ -20,7 +26,7 @@ export interface AtendeLicensePanelProps {
 const asRecord = (value: unknown): Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value)
   ? value as Record<string, unknown> : {};
 const actionLabels = { register_source: "Cadastrar fonte de licença", publish_mapping: "Publicar vínculo", prepare: "Aprovar preparação",
-  verify_and_queue: "Verificar pagamento e admitir entrega", dispatch: "Entregar licença", reconcile: "Consultar recibo", retry_exact: "Confirmar recuperação da mesma entrega" };
+  verify_and_queue: "Verificar pagamento e admitir entrega", dispatch: "Entregar licença", reconcile: "Consultar recibo", retry_exact: "Confirmar recuperação da mesma entrega", fence_suspension:"Confirmar retirada remota definitiva",fence_migration:"Confirmar retirada remota da migração",fence_restoration:"Confirmar retirada remota da transição financeira" };
 
 export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, sourceContract }: AtendeLicensePanelProps) {
   const [view, setView] = useState(initialView), [busy, setBusy] = useState(false);
@@ -32,6 +38,7 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
   const [invoiceId, setInvoiceId] = useState(""), [mappingId, setMappingId] = useState(""), [sourceId, setSourceId] = useState("");
   const [periodStart, setPeriodStart] = useState(""), [periodEnd, setPeriodEnd] = useState("");
   const [termsApproval, setTermsApproval] = useState("");
+  const [renew, setRenew] = useState(false);
   const [adopt, setAdopt] = useState(false), [adoptionId, setAdoptionId] = useState("");
   const [adoptionVersion, setAdoptionVersion] = useState(""), [projectionHash, setProjectionHash] = useState("");
   const reviewHeading = useRef<HTMLHeadingElement>(null), inFlight = useRef(false);
@@ -108,6 +115,7 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
       { label: "Período pago aprovado", value: `${dateLabel(input.periodStart)} até ${dateLabel(input.periodEnd)} (fim exclusivo)` },
       { label: "Pagador Asaas aprovado", value: input.providerCustomerRef },
       { label: "Referência da aprovação", value: input.sourceRef },
+      { label: "Operação contratual", value: input.lifecycleOperation==="RENEW"?"Renovação paga C06 do mesmo vínculo":"Concessão/extensão C04" },
       { label: "Assinatura local", value: input.adoptionReference ? `Adoção ${input.adoptionReference.adoption_id} · versão ${input.adoptionReference.version}` : "Nova concessão ou extensão de vínculo Command existente" },
       { label: "Operação", value: input.operationId },
     ];
@@ -116,11 +124,12 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
     event.preventDefault();
     const start = utcInput(periodStart), end = invoice?.periodEnd ?? utcInput(periodEnd);
     const mapping = invoiceMappings.find(m => m.id === mappingId), source = view?.options.sources.find(s => s.id === sourceId);
-    if (!invoice || invoice.decisionId || !payer || !mapping || !source || !start || !end || start >= end) {
+    if (!invoice || invoice.decisionId || !payer || !mapping || !source || !start || !end || start >= end || (renew&&(adopt||!invoice.periodEnd))) {
       setFeedback({ tone: "error", text: "Selecione fatura, vínculo e fonte válidos. Confira o início e o fim exclusivo do período em UTC." }); return;
     }
     const input: AtendePrepareInput = { operationId: crypto.randomUUID(), invoiceId: invoice.id, sourceId: source.id,
       mappingId: mapping.id, periodStart: start, periodEnd: end, providerCustomerRef: payer, sourceRef: termsApproval,
+      ...(renew?{lifecycleOperation:"RENEW" as const}:{}),
       expectedProjectionSha256: adopt ? projectionHash : null,
       adoptionReference: adopt ? { adoption_id: adoptionId, version: Number(adoptionVersion) } : null };
     openReview({ action: "prepare", input }, "Revisar preparação da licença", prepareDetails(input));
@@ -155,13 +164,13 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
           setFeedback({ tone: "success", text: "Vínculo de oferta publicado. Os direitos ficam associados à versão aprovada do catálogo." });
         } else if (current.request.action === "prepare") {
           setRecoveryInput(null); setInvoiceId(""); setMappingId(""); setTermsApproval("");
-          setPeriodStart(""); setPeriodEnd(""); setAdopt(false); setAdoptionId(""); setAdoptionVersion(""); setProjectionHash("");
+          setPeriodStart(""); setPeriodEnd(""); setRenew(false); setAdopt(false); setAdoptionId(""); setAdoptionVersion(""); setProjectionHash("");
           setFeedback({ tone: "success", text: "Termos preparados. A decisão aguarda verificação do pagamento antes da entrega." });
         } else if (current.request.action === "verify_and_queue") {
           setFeedback(result.state === "pending" ? { tone: "success", text: "Pagamento verificado e entrega admitida. Acompanhe o comando na fila de licenças." }
             : { tone: "info", text: "Verificação registrada. Confira o estado da decisão e da entrega antes de prosseguir." });
         } else {
-          setFeedback(result.state === "delivered"
+          setFeedback(result.state==="superseded"&&request.action==="fence_restoration"?{tone:"success",text:"Retirada remota confirmada. Nova decisão exige nova prova da mesma fatura."}:result.state==="superseded"&&request.action==="fence_migration"?{tone:"success",text:"Retirada remota da migração confirmada. Reutilize a fatura original com nova decisão e prova financeira."}:result.state==="superseded"&&request.action==="fence_suspension"?{tone:"success",text:"Retirada remota confirmada. Uma nova suspensão exige nova decisão e nova prova financeira."}:result.state === "delivered"
             ? { tone: result.reviewRequired ? "info" : "success", text: result.reviewRequired
               ? "Recibo registrado com divergência que exige revisão. Confira a projeção corrente no histórico."
               : "Recibo de entrega registrado. Confira a projeção corrente e a vigência da assinatura no AtendeVendeIA." }
@@ -215,6 +224,12 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
       {!canWrite ? <p role="status">Sua sessão permite consulta. As ações exigem administração comercial autorizada da FM.</p> : null}
     </section>
 
+    {view ? <RenewalInvoicePanel productId={productId} view={view} canWrite={canWrite} locked={locked} onRefresh={refresh} /> : null}
+    {view ? <CancellationPanel productId={productId} view={view} canWrite={canWrite} locked={locked} onRefresh={refresh} /> : null}
+     {view ? <SuspensionPanel productId={productId} view={view} canWrite={canWrite} locked={locked} onRefresh={refresh} /> : null}
+     {view ? <MigrationPanel productId={productId} view={view} canWrite={canWrite} locked={locked} onRefresh={refresh} /> : null}
+     {view ? <RestorationPanel productId={productId} view={view} canWrite={canWrite} locked={locked} onRefresh={refresh} /> : null}
+     {view ? <LifecycleJobsPanel productId={productId} view={view} canWrite={canWrite} locked={locked} onRefresh={refresh} /> : null}
     {review ? <section className="panel" aria-labelledby="license-review-title">
       <h2 id="license-review-title" tabIndex={-1} ref={reviewHeading}>{review.title}</h2>
       <dl className={styles.details}>{review.details.map(detail => <div key={detail.label}><dt>{detail.label}</dt><dd>{detail.value}</dd></div>)}</dl>
@@ -223,7 +238,7 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
         : review.request.action === "prepare" ? "A preparação registra o período e o pagador aprovados. A entrega depende da verificação financeira."
           : review.request.action === "verify_and_queue" ? "O servidor consultará o pagamento e revalidará a oferta e a fatura antes de admitir a entrega."
             : review.request.action === "dispatch" ? "Esta ação solicita a aplicação da revisão aprovada no AtendeVendeIA. Uma resposta incerta será acompanhada por consulta do recibo."
-              : review.request.action === "retry_exact" ? "Esta recuperação mantém o mesmo comando, revisão e conteúdo. O servidor exigirá consulta recente sem recibo, nova prova financeira e autorização atual antes da tentativa limitada."
+              : review.request.action === "fence_restoration" ? "O receptor confirmará o recibo existente ou bloqueará definitivamente o comando expirado. Nenhum pagamento ou reembolso é emitido." : review.request.action === "fence_migration" ? "O receptor bloqueará definitivamente o comando de migração expirado se ainda não aplicado. A nova decisão reutilizará a mesma fatura e exigirá nova prova." : review.request.action === "fence_suspension" ? "O receptor registrará um bloqueio permanente do comando expirado se ele ainda não tiver sido aplicado. Se já houver recibo, ele prevalecerá. Uma nova suspensão exigirá nova prova financeira." : review.request.action === "retry_exact" ? "Esta recuperação mantém o mesmo comando, revisão e conteúdo. O servidor exigirá consulta recente sem recibo, nova prova financeira e autorização atual antes da tentativa limitada."
               : "Esta ação consulta o recibo da tentativa e a projeção corrente. O resultado será registrado no histórico."}</p>
       <form onSubmit={event => void confirm(event)} aria-describedby="license-review-effect" className={styles.reviewForm}>
         <label>Senha da conta corporativa FM
@@ -289,6 +304,8 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
         {canWrite ? <form onSubmit={reviewPreparation}>
           <fieldset className={styles.fields} disabled={locked || !!recoveryInput || !view.options.sources.length || !view.options.invoices.length}>
             <legend className={styles.legend}>Dados da preparação</legend>
+            <label className={styles.check}><input type="checkbox" checked={renew} onChange={e=>{setRenew(e.target.checked);if(e.target.checked)setAdopt(false);}} />Renovação paga do mesmo vínculo (C06)</label>
+            {renew?<p>Exige fatura com fim de período cadastrado, período contíguo e licença anterior comprovada. Não reativa assinatura suspensa ou cancelada.</p>:null}
             <label>Fatura cadastrada<select required value={invoiceId} onChange={e => {
               const next = view.options.invoices.find(i => i.id === e.target.value);
               setInvoiceId(e.target.value); setMappingId("");
@@ -320,7 +337,7 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
           </div> : null}
           <fieldset className={styles.adoption} disabled={locked || !!recoveryInput}>
             <legend>Assinatura local existente</legend>
-            <label className={styles.check}><input type="checkbox" checked={adopt} onChange={e => setAdopt(e.target.checked)} />Usar adoção específica já aprovada no AtendeVendeIA</label>
+            <label className={styles.check}><input type="checkbox" checked={adopt} disabled={renew} onChange={e => setAdopt(e.target.checked)} />Usar adoção específica já aprovada no AtendeVendeIA</label>
             {adopt ? <div className={styles.fields}>
               <label>Identificador da adoção aprovada<input required value={adoptionId} pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,127}" maxLength={128} onChange={e => setAdoptionId(e.target.value)} /></label>
               <label>Versão da aprovação de adoção<input type="number" min="1" step="1" required value={adoptionVersion} onChange={e => setAdoptionVersion(e.target.value)} /></label>
@@ -366,28 +383,30 @@ export function AtendeLicensePanel({ productId, canWrite, initialView, catalog, 
         <p>Os totais abrangem a fila deste produto na mesma consulta dos registros abaixo.</p>
         {view.commands.length ? <ul className={styles.records}>{view.commands.map(c => <li key={c.id}>
           <strong>{deliveryLabels[c.state] ?? "Estado indisponível"} · revisão {c.revision}</strong>
-          <p>Fatura <code>{c.invoice_id}</code> · tentativas de entrega: {c.apply_attempts}/{view.capabilities.maxApplyAttempts} · consultas: {c.readback_attempts}/{view.capabilities.maxReceiptAttempts}.</p>
-          {c.state === "unknown" ? <p>O resultado é incerto. Consulte o recibo. Se a consulta autenticada não localizar a tentativa, uma nova verificação financeira poderá habilitar a recuperação do mesmo comando.</p> : null}
-          {c.last_not_found_at ? <p>Última consulta sem recibo: {dateLabel(c.last_not_found_at)}. A recuperação exige prova financeira posterior e validação do servidor.</p> : null}
+          <p>{c.lifecycleAction==="CANCEL" ? <>Cancelamento contratual · vigência {dateLabel(c.effectiveAt??null)}</> : c.lifecycleAction==="REACTIVATE"||c.lifecycleAction==="REFUND_REVOKE" ? <>{c.lifecycleAction==="REACTIVATE"?"Reativação contratual":"Revogação por reembolso"} · fatura <code>{c.invoice_id}</code> · prova {dateLabel(c.financialObservedAt??null)}</> : c.lifecycleAction==="MIGRATE_PLAN" ? <>Migração de plano · fatura <code>{c.invoice_id}</code> · início {dateLabel(c.effectiveAt??null)}</> : c.lifecycleAction==="SUSPEND" ? <>Suspensão por inadimplência · fatura <code>{c.invoice_id}</code> · prova {dateLabel(c.effectiveAt??null)}</> : <>Fatura <code>{c.invoice_id}</code></>} · tentativas de entrega: {c.apply_attempts}/{view.capabilities.maxApplyAttempts} · consultas: {c.readback_attempts}/{view.capabilities.maxReceiptAttempts}.</p>
+          {c.state === "unknown" ? <p>O resultado é incerto. Consulte o recibo. {(c.lifecycleAction==="REACTIVATE"||c.lifecycleAction==="REFUND_REVOKE")?"A transição financeira exige recibo ou retirada confirmada; não há reenvio cego.":c.lifecycleAction==="MIGRATE_PLAN"?"A migração exige confirmação remota; não há reenvio cego.":c.lifecycleAction==="SUSPEND"?"A suspensão exige consulta de recibo; não há reenvio cego.":c.lifecycleAction==="CANCEL"?"A recuperação exata exige autorização FM e política contratual atual.":"Se a consulta autenticada não localizar a tentativa, uma nova verificação financeira poderá habilitar a recuperação do mesmo comando."}</p> : null}
+          {c.last_not_found_at ? <p>Última consulta sem recibo: {dateLabel(c.last_not_found_at)}. {(c.lifecycleAction==="REACTIVATE"||c.lifecycleAction==="REFUND_REVOKE")?"A transição financeira exige recibo ou retirada confirmada; não há reenvio cego.":c.lifecycleAction==="MIGRATE_PLAN"?"A migração exige confirmação remota; não há reenvio cego.":c.lifecycleAction==="SUSPEND"?"A suspensão exige consulta de recibo; não há reenvio cego.":c.lifecycleAction==="CANCEL"?"A recuperação exige confirmação contratual atual e reautenticação.":"A recuperação exige prova financeira posterior e validação do servidor."}</p> : null}
           {c.apply_attempts >= view.capabilities.maxApplyAttempts || c.readback_attempts >= view.capabilities.maxReceiptAttempts ? <p role="status">O limite de tentativas de uma das ações foi atingido. Encaminhe o histórico para revisão operacional.</p> : null}
           {c.next_apply_at && Date.parse(c.next_apply_at) > view.observedAt ? <p>Próxima tentativa de entrega a partir de {dateLabel(c.next_apply_at)}.</p> : null}
           {c.next_receipt_at && Date.parse(c.next_receipt_at) > view.observedAt ? <p>Próxima consulta de recibo a partir de {dateLabel(c.next_receipt_at)}.</p> : null}
           {c.state === "processing" ? <p>Processamento até {dateLabel(c.lease_until)}. Atualize a consulta após esse prazo.</p> : null}
+          {c.fence ? <p>Retirada remota confirmada em {dateLabel(c.fence.fenced_at)}. Digest: <code>{c.fence.body_sha256}</code>.</p> : null}
           {c.receipt ? <p>Recibo da revisão {c.receipt.revision}: aplicado em {dateLabel(c.receipt.applied_at)}.</p> : <p>Recibo ainda não confirmado.</p>}
           <p>Estado observado no AtendeVendeIA: {c.current_projection ? integrityLabels[c.current_projection.integrity] ?? "Estado indisponível" : "Ainda não consultado"}
             {c.current_projection?.revision !== null && c.current_projection?.revision !== undefined ? ` · revisão ${c.current_projection.revision}` : ""}.</p>
           {c.review_required ? <p role="status">Esta entrega exige revisão por divergência financeira, contratual ou da projeção.</p> : null}
           <div className="alert-actions">{commandActions(view, c, canWrite).map(action => <button key={action} className="button" type="button" disabled={locked}
-            onClick={() => openReview({ action, commandId: c.id }, action === "dispatch" ? "Revisar entrega da licença" : action === "retry_exact" ? "Revisar recuperação da mesma entrega" : "Revisar consulta do recibo", [
-              { label: "Comando", value: c.id }, { label: "Fatura", value: c.invoice_id },
+            onClick={() => openReview({ action, commandId: c.id }, action === "dispatch" ? "Revisar entrega da licença" : action === "fence_restoration" ? "Revisar retirada remota da transição financeira" : action === "fence_migration" ? "Revisar retirada remota da migração" : action === "fence_suspension" ? "Revisar retirada remota definitiva" : action === "retry_exact" ? "Revisar recuperação da mesma entrega" : "Revisar consulta do recibo", [
+              { label: "Comando", value: c.id }, { label: "Fatura", value: c.invoice_id??"Não se aplica — cancelamento contratual" },
               { label: "Revisão", value: String(c.revision) }, { label: "Estado", value: deliveryLabels[c.state] ?? "Indisponível" },
-            ])}>{action === "dispatch" ? "Revisar entrega" : action === "retry_exact" ? "Revisar recuperação da mesma entrega" : "Revisar consulta do recibo"}</button>)}</div>
+            ])}>{action === "dispatch" ? "Revisar entrega" : action === "fence_restoration" ? "Revisar retirada remota da transição financeira" : action === "fence_migration" ? "Revisar retirada remota da migração" : action === "fence_suspension" ? "Revisar retirada remota definitiva" : action === "retry_exact" ? "Revisar recuperação da mesma entrega" : "Revisar consulta do recibo"}</button>)}</div>
           <details><summary>Identificadores e evidências</summary><p>Comando: <code>{c.id}</code></p><p>Licença: <code>{c.license_id}</code></p>
             <p>Digest do comando: <code>{c.body_sha256}</code></p>{c.receipt ? <p>Digest no recibo: <code>{c.receipt.projection_sha256}</code></p> : null}
             {c.current_projection?.projection_sha256 ? <p>Digest da projeção consultada: <code>{c.current_projection.projection_sha256}</code></p> : null}
           </details>
           <details><summary>Dados para configurar o vínculo no AtendeVendeIA</summary>
             <p>Referências do comando aprovado para o procedimento administrativo. A autorização do vínculo e das chaves é configurada no ambiente privado.</p>
+            {c.lifecycleAction==="MIGRATE_PLAN"?<p role="note">O vínculo informado é o destino autorizado da migração. Preserve o vínculo de origem até a aplicação assinada pelo receptor; não substitua manualmente o vínculo atual.</p>:null}
             <dl className={styles.details}>
               <div><dt>Organização Command</dt><dd>{c.receiverHandoff.scope.command_tenant_id}</dd></div>
               <div><dt>Produto Command</dt><dd>{c.receiverHandoff.scope.command_product_id}</dd></div>

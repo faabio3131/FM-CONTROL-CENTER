@@ -5,7 +5,7 @@ import { request as httpsRequest } from 'node:https';
 import { isIP, type LookupFunction } from 'node:net';
 import { COMMAND_LICENSE_APPLY_PATH as ATENDE_LICENSE_APPLY_PATH,
   COMMAND_LICENSE_RECEIPT_PATH as ATENDE_LICENSE_RECEIPT_PATH,
-  COMMAND_LICENSE_LIMITS } from '@/domain/integration/atendevendeia-license-contract';
+  COMMAND_LICENSE_LIMITS, COMMAND_LICENSE_FENCE_PATH } from '@/domain/integration/atendevendeia-license-contract';
 const ATENDE_LICENSE_MAX_BYTES = COMMAND_LICENSE_LIMITS.maxResponseBytes;
 export class AtendeLicenseTransportError extends Error {
   constructor(readonly code: string, readonly outcome: 'NOT_SENT' | 'UNKNOWN', readonly retryable = false) {
@@ -66,7 +66,7 @@ export function isPublicAtendeLicenseAddress(address: string): boolean {
 export class PinnedHttpsLicenseNetwork implements AtendeLicenseNetworkPort {
   async request(input: AtendeLicenseNetworkRequest): Promise<AtendeLicenseNetworkResponse> {
     const url = new URL(atendeLicenseOrigin(input.origin));
-    if (input.path !== ATENDE_LICENSE_APPLY_PATH && input.path !== ATENDE_LICENSE_RECEIPT_PATH) return denied('path_invalid');
+    if (input.path !== ATENDE_LICENSE_APPLY_PATH && input.path !== ATENDE_LICENSE_RECEIPT_PATH && input.path !== COMMAND_LICENSE_FENCE_PATH) return denied('path_invalid');
     const hostname = url.hostname.startsWith('[') ? url.hostname.slice(1, -1) : url.hostname;
     let addresses: { address: string; family: number }[];
     try { addresses = await lookup(hostname, { all: true, verbatim: true }); }

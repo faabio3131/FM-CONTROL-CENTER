@@ -23,6 +23,72 @@ describe("Atende C04: display and action boundaries", () => {
     expect(readAtendeLicenseView(input, uiNow)).toEqual(licenseUiFixture());
     expect(JSON.stringify(readAtendeLicenseView(input))).not.toContain("do-not-serialize");
   });
+  it("preserves the optional suspension capability and fails closed without explicit authority", () => {
+    const legacy = licenseUiFixture();
+    const command = { ...uiCommand(), lifecycleAction: "SUSPEND" as const, effectiveAt: legacy.asOf };
+    const normalized = readAtendeLicenseView(legacy, uiNow);
+    expect(normalized.capabilities).not.toHaveProperty("suspensionEnabled");
+    expect(commandActions(normalized, command, true, uiNow)).toEqual([]);
+
+    const disabled = { ...legacy, capabilities: { ...legacy.capabilities, suspensionEnabled: false } };
+    expect(readAtendeLicenseView(disabled, uiNow).capabilities.suspensionEnabled).toBe(false);
+    expect(commandActions(readAtendeLicenseView(disabled, uiNow), command, true, uiNow)).toEqual([]);
+
+    const enabled = { ...legacy, capabilities: { ...legacy.capabilities, suspensionEnabled: true } };
+    expect(() => readAtendeLicenseView(enabled, uiNow)).toThrow("license_view_unavailable");
+    expect(() => readAtendeLicenseView({ ...legacy, capabilities: { ...legacy.capabilities, suspensionEnabled: "true" } })).toThrow("license_view_unavailable");
+    const complete = readAtendeLicenseView({ ...enabled, suspension: { bindings: [], due: [], decisions: [], truncated: false } }, uiNow);
+    expect(complete.capabilities.suspensionEnabled).toBe(true);
+    expect(commandActions(complete, command, true, uiNow)).toEqual(["dispatch"]);
+    expect(commandActions(complete, command, true, uiNow + 300_001)).toEqual([]);
+    expect(commandActions(complete, { ...command, state: "unknown", apply_attempts: 1 }, true, uiNow)).toEqual(["reconcile"]);
+  });
+  it("C06 cancellation requires its own effective date independently of the retry timestamp",()=>{
+    const view=licenseUiFixture();view.capabilities.cancellationEnabled=true;
+    const command={...uiCommand(),invoice_id:null,lifecycleAction:"CANCEL" as const,effectiveAt:new Date(uiNow+1000).toISOString(),next_apply_at:null};
+    expect(commandActions(view,command,true,uiNow)).toEqual([]);
+    expect(commandActions(view,command,true,uiNow+1000)).toEqual(["dispatch"]);
+    expect(commandActions(view,{...command,effectiveAt:undefined},true,uiNow+1000)).toEqual([]);
+    expect(commandActions(view,{...command,next_apply_at:new Date(uiNow+2000).toISOString()},true,uiNow+1000)).toEqual([]);
+    const unknown={...command,state:"unknown",attempts:1,apply_attempts:1,last_not_found_at:view.asOf};
+    expect(commandActions(view,unknown,true,uiNow)).toEqual(["reconcile"]);
+    expect(commandActions(view,unknown,true,uiNow+1000)).toEqual(["reconcile","retry_exact"]);
+    view.capabilities.cancellationEnabled=false;
+    expect(commandActions(view,command,true,uiNow+1000)).toEqual([]);
+    expect(commandActions(view,unknown,true,uiNow+1000)).toEqual(["reconcile"]);
+  });
+  it("allows fencing only an attempted uncertain expired suspension and never a blind retry",()=>{
+    const view=licenseUiFixture();view.capabilities.suspensionEnabled=true;
+    const cmd={...uiCommand("unknown"),lifecycleAction:"SUSPEND" as const,effectiveAt:new Date(uiNow-300001).toISOString(),
+      apply_attempts:1,fence_attempts:0,next_fence_at:null,fence:null};
+    expect(commandActions(view,cmd,true,uiNow)).toEqual(["reconcile","fence_suspension"]);
+    expect(commandActions(view,{...cmd,effectiveAt:new Date(uiNow-300000).toISOString()},true,uiNow)).toEqual(["reconcile"]);
+    expect(commandActions(view,{...cmd,fence_attempts:12},true,uiNow)).toEqual(["reconcile"]);
+    expect(commandActions(view,{...cmd,next_fence_at:new Date(uiNow+1).toISOString()},true,uiNow)).toEqual(["reconcile"]);
+    expect(commandActions(view,{...cmd,state:"superseded"},true,uiNow)).toEqual([]);
+    expect(readActionResult({action:"fence_suspension",commandId:cmd.id},{commandId:cmd.id,state:"superseded",reviewRequired:null}).state).toBe("superseded");
+    expect(()=>readActionResult({action:"reconcile",commandId:cmd.id},{commandId:cmd.id,state:"superseded",reviewRequired:null})).toThrow();
+  });
+  it("requires explicit migration authority, separate financial freshness and safe fencing",()=>{
+    const view=licenseUiFixture();
+    const cmd={...uiCommand(),lifecycleAction:"MIGRATE_PLAN" as const,effectiveAt:view.asOf,financialObservedAt:view.asOf,fence_attempts:0,next_fence_at:null,fence:null};
+    expect(commandActions(view,cmd,true,uiNow)).toEqual([]);
+    view.capabilities.migrationEnabled=true;
+    expect(()=>readAtendeLicenseView(view)).toThrow("license_view_unavailable");
+    view.migration={bindings:[],decisions:[],truncated:false};
+    view.commands=[cmd];view.deliveryTotals.superseded=7;
+    const normalized=readAtendeLicenseView(view,uiNow);
+    expect(normalized.commands[0].financialObservedAt).toBe(view.asOf);
+    expect(normalized.deliveryTotals.superseded).toBe(7);
+    expect(commandActions(view,cmd,true,uiNow)).toEqual(["dispatch"]);
+    expect(commandActions(view,{...cmd,effectiveAt:new Date(uiNow+1).toISOString()},true,uiNow)).toEqual([]);
+    expect(commandActions(view,cmd,true,uiNow+300001)).toEqual([]);
+    const unknown={...cmd,state:"unknown",apply_attempts:1};
+    expect(commandActions(view,unknown,true,uiNow+300001)).toEqual(["reconcile","fence_migration"]);
+    expect(commandActions(view,{...unknown,fence_attempts:12},true,uiNow+300001)).toEqual(["reconcile"]);
+    expect(commandActions(view,unknown,false,uiNow+300001)).toEqual([]);
+    expect(readActionResult({action:"fence_migration",commandId:cmd.id},{commandId:cmd.id,state:"superseded",reviewRequired:null}).state).toBe("superseded");
+  });
   it("rejects unavailable or malformed canonical data rather than authorizing an empty view", () => {
     expect(() => readAtendeLicenseView({})).toThrow();
     expect(() => readAtendeLicenseView({ ...licenseUiFixture(), capabilities: { deliveryEnabled: "true" } })).toThrow();

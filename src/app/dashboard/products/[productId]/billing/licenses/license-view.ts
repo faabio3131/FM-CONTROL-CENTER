@@ -1,4 +1,8 @@
 import type { AtendeMappingInput, AtendePrepareInput } from "@/domain/billing/atende-native-license";
+import type { RestorationAction,RestorationInput } from "@/domain/billing/atende-native-restoration";
+import type { AtendeMigrationInput } from "@/domain/billing/atende-native-migration";
+import type { AtendeSuspensionInput } from "@/domain/billing/atende-native-suspension";
+import type { AtendeCancellationInput } from "@/domain/billing/atende-native-lifecycle";
 import type { CommandLicensePlanCode } from "@/domain/integration/atendevendeia-license-contract";
 import type { AtendeLicenseOptions, AtendeLicenseReceiverHandoff } from "@/infrastructure/billing/postgres-atende-license-repository";
 
@@ -18,7 +22,9 @@ export interface LicenseDecisionView {
   proof_claimed_at: string | null; verified_at: string | null; created_at: string;
 }
 export interface LicenseCommandView {
-  id: string; license_id: string; decision_id: string; invoice_id: string;
+  id: string; license_id: string; decision_id: string; invoice_id: string | null;
+  lifecycleAction?: "CANCEL" | "SUSPEND" | "MIGRATE_PLAN" | RestorationAction; effectiveAt?: string; financialObservedAt?:string;
+  fence_attempts?:number;next_fence_at?:string|null;fence?:{fenced_at:string;body_sha256:string}|null;
   revision: number; body_sha256: string; state: string; attempts: number;
   receipt: { revision: number; applied_at: string; projection_sha256: string } | null;
   current_projection: { revision: number | null; projection_sha256: string | null; integrity: string } | null;
@@ -31,18 +37,37 @@ export interface LicenseCommandView {
 export interface AtendeLicenseView {
   observedAt: number;
   asOf: string;
-  deliveryTotals: { pending: number; processing: number; unknown: number; delivered: number; blocked: number };
+  deliveryTotals: { pending: number; processing: number; unknown: number; delivered: number; blocked: number; superseded?: number };
   truncated: { mappings: boolean; decisions: boolean; commands: boolean };
   mappings: LicenseMappingView[]; decisions: LicenseDecisionView[]; commands: LicenseCommandView[];
   options: LicenseOptions;
-  capabilities: { deliveryEnabled: boolean; verificationEnabled: boolean; workerEnabled: boolean;
+  jobs?:{items:{id:string;license_id:string;kind:string;state:string;attempts:number;run_at:string;expires_at:string;next_at:string;command_id:string|null;last_error:string|null;recoverExpired?:boolean;recoveryFailures?:number;recoveryLastAttempt?:string|null;recoveryOf?:string|null;recoveryDisabled?:boolean;recoveryCompleted?:boolean;renewalRecoveryAttempts?:number}[];truncated:boolean};
+  restoration?:{
+    bindings:{id:string;local_tenant_id:string;last_revision:number;lifecycle_status:string;period_end:string|null;review_required:string|null;action:RestorationAction;policy_id:string|null;version:number|null;enabled:boolean|null;invoice_id:string|null;invoice_status:string|null;payment_status:string|null;invoice_period_end:string|null;amount_minor:string|null}[];
+    decisions:{id:string;command_id:string;license_id:string;invoice_id:string;action:RestorationAction;proof_state:string;proof_outcome:string|null;input:RestorationInput;created_at:string}[];
+    truncated:boolean;
+  };
+  migration?: {
+    bindings:{id:string;mapping_id:string;subscription_id:string;local_tenant_id:string;last_revision:number;period_end:string|null;lifecycle_status:string;review_required:string|null;policy_id:string|null;version:number|null;enabled:boolean|null;source_mapping_id:string|null;target_mapping_id:string|null}[];
+    decisions:{id:string;command_id:string;license_id:string;invoice_id:string;proof_state:string;proof_outcome:string|null;input:AtendeMigrationInput;period_start:string;period_end:string;amount_minor:string;target_plan:CommandLicensePlanCode;invoice_status:string;payment_status:string|null}[];
+    truncated:boolean;
+  };
+  suspension?: {
+    bindings:{id:string;subscription_id:string;local_tenant_id:string;last_revision:number;period_end:string|null;lifecycle_status:string;review_required:string|null;policy_id:string|null;version:number|null;enabled:boolean|null;calendar_revision:string|null}[];
+    due:{license_id:string;invoice_id:string;version:number;due_date:string;approval_reference:string}[];
+    decisions:{id:string;command_id:string;proof_state:string;proof_outcome:string|null;terms:AtendeSuspensionInput}[];
+    truncated:boolean;
+  };
+  lifecycle: { bindings: {id:string;local_tenant_id:string;last_revision:number;period_end:string|null;lifecycle_status:string;review_required:string|null;policy_id:string|null;version:number|null;enabled:boolean|null;approval_reference:string|null}[];
+    cancellations: {id:string;license_id:string;command_id:string;terms:AtendeCancellationInput;created_at:string}[];truncated:boolean };
+  capabilities: { deliveryEnabled: boolean; verificationEnabled: boolean; workerEnabled: boolean; renewalInvoiceEnabled: boolean; cancellationEnabled: boolean; suspensionEnabled?: boolean; migrationEnabled?:boolean;restorationEnabled?:boolean;jobsEnabled?:boolean;recoveryEnabled?:boolean;
     maxApplyAttempts: number; maxReceiptAttempts: number };
 }
 export type LicenseAction =
   | { action: "publish_mapping"; input: AtendeMappingInput }
   | { action: "prepare"; input: AtendePrepareInput }
   | { action: "verify_and_queue"; decisionId: string }
-  | { action: "dispatch" | "reconcile" | "retry_exact"; commandId: string };
+  | { action: "dispatch" | "reconcile" | "retry_exact" | "fence_suspension" | "fence_migration" | "fence_restoration"; commandId: string };
 
 const invalid = (): never => { throw new Error("license_view_unavailable"); };
 const record = (v: unknown): Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
@@ -62,6 +87,7 @@ function rows<T>(value: unknown, read: (row: Record<string, unknown>) => T): T[]
   if (!Array.isArray(value) || value.length > 100) return invalid();
   return value.map(v => read(record(v)));
 }
+const restorationAction=(v:unknown):RestorationAction=>v==="REACTIVATE"||v==="REFUND_REVOKE"?v:invalid();
 const planCode = (v: unknown): CommandLicensePlanCode => ["BASIC", "STANDARD", "PRO", "PREMIUM"].includes(string(v))
   ? v as CommandLicensePlanCode : invalid();
 
@@ -70,15 +96,81 @@ const planCode = (v: unknown): CommandLicensePlanCode => ["BASIC", "STANDARD", "
 export function readAtendeLicenseView(value: unknown, observedAt?: number): AtendeLicenseView {
   const v = record(value), options = record(v.options), capabilities = record(v.capabilities);
   const truncated = record(options.truncated), recordTruncation = record(v.truncated), totals = record(v.deliveryTotals);
-  const asOf = date(v.asOf);
+  const asOf = date(v.asOf), lifecycle = record(v.lifecycle);
+  const suspension = v.suspension===undefined ? null : record(v.suspension);
+  if(capabilities.suspensionEnabled===true&&!suspension)return invalid();
+  const migration=v.migration===undefined?null:record(v.migration);
+  if(capabilities.migrationEnabled===true&&!migration)return invalid();
+  const restoration=v.restoration===undefined?null:record(v.restoration);
+  if(capabilities.restorationEnabled===true&&!restoration)return invalid();
+  const jobs=v.jobs===undefined?null:record(v.jobs);
+  if(capabilities.jobsEnabled===true&&!jobs)return invalid();
   return {
+    ...(jobs?{jobs:{items:rows(jobs.items,j=>{
+      const i=record(j.input),o=record(i.operation),kind=string(o.kind);
+      if(!["RENEW_PROOF","MIGRATION_PROOF","SUSPEND","RESTORATION"].includes(kind))return invalid();
+      const action=kind==="RESTORATION"?restorationAction(record(o.input).action):kind;
+      return {id:string(j.id),license_id:string(j.license_id),kind:action,state:string(j.state),attempts:integer(j.attempts),run_at:date(j.run_at),expires_at:date(j.expires_at),next_at:date(j.next_at),command_id:nullableString(j.command_id),last_error:nullableString(j.last_error),
+        ...(i.recoverExpired===undefined?{}:{recoverExpired:boolean(i.recoverExpired)}),
+        ...(j.recovery_failures===undefined?{}:{recoveryFailures:integer(j.recovery_failures),recoveryLastAttempt:nullableDate(j.recovery_last_attempt)}),
+        ...(j.recovery_disabled===undefined?{}:{recoveryDisabled:boolean(j.recovery_disabled)}),
+        ...(j.recovery_completed===undefined?{}:{recoveryCompleted:boolean(j.recovery_completed)}),
+        ...(j.renewal_recovery_attempts===undefined?{}:{renewalRecoveryAttempts:integer(j.renewal_recovery_attempts)}),
+        recoveryOf:typeof i.approvalReference==="string"&&i.approvalReference.startsWith("recovery:")?i.approvalReference.slice(9):null};
+    }),truncated:boolean(jobs.truncated)}}:{}),
+    ...(restoration?{restoration:{
+      bindings:rows(restoration.bindings,b=>({id:string(b.id),local_tenant_id:string(b.local_tenant_id),last_revision:integer(b.last_revision),
+        lifecycle_status:string(b.lifecycle_status),period_end:nullableDate(b.period_end),review_required:nullableString(b.review_required),
+        action:restorationAction(b.action),policy_id:nullableString(b.policy_id),version:b.version===null?null:integer(b.version),
+        enabled:b.enabled===null?null:boolean(b.enabled),invoice_id:nullableString(b.invoice_id),invoice_status:nullableString(b.invoice_status),
+        payment_status:nullableString(b.payment_status),invoice_period_end:nullableDate(b.invoice_period_end),amount_minor:b.amount_minor===null?null:amount(b.amount_minor)})),
+      decisions:rows(restoration.decisions,d=>{const i=record(d.input);return {id:string(d.id),command_id:string(d.command_id),
+        license_id:string(d.license_id),invoice_id:string(d.invoice_id),action:restorationAction(d.action),proof_state:string(d.proof_state),
+        proof_outcome:nullableString(d.proof_outcome),created_at:date(d.created_at),
+        input:{action:restorationAction(i.action),operationId:string(i.operationId),licenseId:string(i.licenseId),invoiceId:string(i.invoiceId),
+          expectedRevision:integer(i.expectedRevision),policyId:string(i.policyId),policyVersion:integer(i.policyVersion),
+          approvalReference:string(i.approvalReference),consentReference:nullableString(i.consentReference)}};}),
+      truncated:boolean(restoration.truncated),
+    }}:{}),
+    ...(migration?{migration:{
+      bindings:rows(migration.bindings,b=>({id:string(b.id),mapping_id:string(b.mapping_id),subscription_id:string(b.subscription_id),
+        local_tenant_id:string(b.local_tenant_id),last_revision:integer(b.last_revision),period_end:nullableDate(b.period_end),
+        lifecycle_status:string(b.lifecycle_status),review_required:nullableString(b.review_required),policy_id:nullableString(b.policy_id),
+        version:b.version===null?null:integer(b.version),enabled:b.enabled===null?null:boolean(b.enabled),
+        source_mapping_id:nullableString(b.source_mapping_id),target_mapping_id:nullableString(b.target_mapping_id)})),
+      decisions:rows(migration.decisions,d=>{const i=record(d.input);return {id:string(d.id),command_id:string(d.command_id),
+        license_id:string(d.license_id),invoice_id:string(d.invoice_id),proof_state:string(d.proof_state),proof_outcome:nullableString(d.proof_outcome),
+        input:{operationId:string(i.operationId),licenseId:string(i.licenseId),expectedRevision:integer(i.expectedRevision),targetMappingId:string(i.targetMappingId),
+          periodEnd:date(i.periodEnd),policyId:string(i.policyId),policyVersion:integer(i.policyVersion),approvalReference:string(i.approvalReference),consentReference:string(i.consentReference)},
+        period_start:date(d.period_start),period_end:date(d.period_end),amount_minor:amount(d.amount_minor),target_plan:planCode(d.target_plan),
+        invoice_status:string(d.invoice_status),payment_status:nullableString(d.payment_status)};}),
+      truncated:boolean(migration.truncated),
+    }}:{}),
+    ...(suspension?{suspension:{
+      bindings:rows(suspension.bindings,b=>({id:string(b.id),subscription_id:string(b.subscription_id),local_tenant_id:string(b.local_tenant_id),
+        last_revision:integer(b.last_revision),period_end:nullableDate(b.period_end),lifecycle_status:string(b.lifecycle_status),
+        review_required:nullableString(b.review_required),policy_id:nullableString(b.policy_id),version:b.version===null?null:integer(b.version),
+        enabled:b.enabled===null?null:boolean(b.enabled),calendar_revision:nullableString(b.calendar_revision)})),
+      due:rows(suspension.due,d=>({license_id:string(d.license_id),invoice_id:string(d.invoice_id),version:integer(d.version),
+        due_date:/^20\d{2}-\d{2}-\d{2}$/.test(string(d.due_date))?string(d.due_date):invalid(),approval_reference:string(d.approval_reference)})),
+      decisions:rows(suspension.decisions,d=>{const t=record(d.terms);return {id:string(d.id),command_id:string(d.command_id),proof_state:string(d.proof_state),
+        proof_outcome:nullableString(d.proof_outcome),terms:{operationId:string(t.operationId),licenseId:string(t.licenseId),invoiceId:string(t.invoiceId),
+          expectedRevision:integer(t.expectedRevision),policyId:string(t.policyId),policyVersion:integer(t.policyVersion),approvalReference:string(t.approvalReference)}};}),
+      truncated:boolean(suspension.truncated),
+    }}:{}),
     observedAt: observedAt ?? Date.parse(asOf), asOf,
     deliveryTotals: { pending: integer(totals.pending), processing: integer(totals.processing), unknown: integer(totals.unknown),
-      delivered: integer(totals.delivered), blocked: integer(totals.blocked) },
+      delivered: integer(totals.delivered), blocked: integer(totals.blocked), ...(totals.superseded===undefined?{}:{superseded:integer(totals.superseded)}) },
     truncated: { mappings: boolean(recordTruncation.mappings), decisions: boolean(recordTruncation.decisions), commands: boolean(recordTruncation.commands) },
     capabilities: { deliveryEnabled: boolean(capabilities.deliveryEnabled),
-      verificationEnabled: boolean(capabilities.verificationEnabled), workerEnabled: boolean(capabilities.workerEnabled),
+      verificationEnabled: boolean(capabilities.verificationEnabled), workerEnabled: boolean(capabilities.workerEnabled), renewalInvoiceEnabled: boolean(capabilities.renewalInvoiceEnabled), cancellationEnabled: boolean(capabilities.cancellationEnabled), ...(capabilities.suspensionEnabled === undefined ? {} : { suspensionEnabled: boolean(capabilities.suspensionEnabled) }),
+      ...(capabilities.migrationEnabled===undefined?{}:{migrationEnabled:boolean(capabilities.migrationEnabled)}),
+      ...(capabilities.restorationEnabled===undefined?{}:{restorationEnabled:boolean(capabilities.restorationEnabled)}),
+      ...(capabilities.jobsEnabled===undefined?{}:{jobsEnabled:boolean(capabilities.jobsEnabled)}),
+      ...(capabilities.recoveryEnabled===undefined?{}:{recoveryEnabled:boolean(capabilities.recoveryEnabled)}),
       maxApplyAttempts: integer(capabilities.maxApplyAttempts), maxReceiptAttempts: integer(capabilities.maxReceiptAttempts) },
+    lifecycle: { truncated: boolean(lifecycle.truncated), bindings: rows(lifecycle.bindings,b=>({id:string(b.id),local_tenant_id:string(b.local_tenant_id),last_revision:integer(b.last_revision),period_end:nullableDate(b.period_end),lifecycle_status:string(b.lifecycle_status),review_required:nullableString(b.review_required),policy_id:nullableString(b.policy_id),version:b.version===null?null:integer(b.version),enabled:b.enabled===null?null:boolean(b.enabled),approval_reference:nullableString(b.approval_reference)})),
+      cancellations:rows(lifecycle.cancellations,d=>{const t=record(d.terms);return {id:string(d.id),license_id:string(d.license_id),command_id:string(d.command_id),created_at:date(d.created_at),terms:{operationId:string(t.operationId),licenseId:string(t.licenseId),expectedRevision:integer(t.expectedRevision),effectiveAt:date(t.effectiveAt),policyId:string(t.policyId),policyVersion:integer(t.policyVersion),approvalReference:string(t.approvalReference),consentReference:string(t.consentReference)}};}) },
     options: {
       plans: rows(options.plans, p => ({ id: string(p.id), planCode: string(p.planCode), name: string(p.name),
         amountMinor: amount(p.amountMinor), currency: string(p.currency), interval: string(p.interval), status: string(p.status) })),
@@ -103,13 +195,17 @@ export function readAtendeLicenseView(value: unknown, observedAt?: number): Aten
           periodStart: date(t.periodStart), periodEnd: date(t.periodEnd), providerCustomerRef: string(t.providerCustomerRef), sourceRef: string(t.sourceRef),
           expectedProjectionSha256: nullableString(t.expectedProjectionSha256),
           adoptionReference: adoption ? { adoption_id: string(adoption.adoption_id), version: integer(adoption.version) } : null,
+          ...(t.lifecycleOperation === undefined ? {} : t.lifecycleOperation === "RENEW" ? { lifecycleOperation: "RENEW" as const } : invalid()),
           expectedRevision: integer(t.expectedRevision), projectionStart: date(t.projectionStart), projectionEnd: date(t.projectionEnd) } };
     }),
     commands: rows(v.commands, c => {
       const receipt = c.receipt === null ? null : record(c.receipt), projection = c.current_projection === null ? null : record(c.current_projection);
       const handoff = record(c.receiverHandoff), scope = record(handoff.scope), plan = record(handoff.planBinding);
       const adoption = handoff.adoptionReference === null ? null : record(handoff.adoptionReference);
-      return { id: string(c.id), license_id: string(c.license_id), decision_id: string(c.decision_id), invoice_id: string(c.invoice_id),
+      return { id: string(c.id), license_id: string(c.license_id), decision_id: string(c.decision_id), invoice_id: nullableString(c.invoice_id),
+        ...(c.lifecycleAction===undefined ? (c.invoice_id===null?invalid():{}) : c.lifecycleAction==="CANCEL" && c.invoice_id===null ? {lifecycleAction:"CANCEL" as const,effectiveAt:date(c.effectiveAt)} : c.lifecycleAction==="SUSPEND" && c.invoice_id!==null ? {lifecycleAction:"SUSPEND" as const,effectiveAt:date(c.effectiveAt)} : c.lifecycleAction==="MIGRATE_PLAN"&&c.invoice_id!==null?{lifecycleAction:"MIGRATE_PLAN" as const,effectiveAt:date(c.effectiveAt),financialObservedAt:date(c.financialObservedAt)}:(c.lifecycleAction==="REACTIVATE"||c.lifecycleAction==="REFUND_REVOKE")&&c.invoice_id!==null?{lifecycleAction:restorationAction(c.lifecycleAction),effectiveAt:date(c.effectiveAt),financialObservedAt:date(c.financialObservedAt)}:invalid()),
+        ...(c.fence_attempts===undefined?{}:{fence_attempts:integer(c.fence_attempts),next_fence_at:nullableDate(c.next_fence_at),
+          fence:c.fence===null?null:{fenced_at:date(record(c.fence).fenced_at),body_sha256:string(record(c.fence).body_sha256)}}),
         revision: integer(c.revision), body_sha256: string(c.body_sha256), state: string(c.state), attempts: integer(c.attempts),
         review_required: nullableString(c.review_required), last_error: nullableString(c.last_error), created_at: date(c.created_at),
         delivered_at: nullableDate(c.delivered_at), lease_until: nullableDate(c.lease_until),
@@ -148,13 +244,31 @@ export function utcInput(value: string): string | null {
 }
 const proofFresh = (date: string | null, now: number): boolean => date !== null && Date.parse(date) <= now && now - Date.parse(date) <= 300_000;
 const due = (date: string | null, now: number): boolean => date === null || Date.parse(date) <= now;
-export function commandActions(view: AtendeLicenseView, command: LicenseCommandView, canWrite: boolean, now = view.observedAt): ("dispatch" | "reconcile" | "retry_exact")[] {
+export function commandActions(view: AtendeLicenseView, command: LicenseCommandView, canWrite: boolean, now = view.observedAt): ("dispatch" | "reconcile" | "retry_exact" | "fence_suspension" | "fence_migration" | "fence_restoration")[] {
   if (!canWrite || !view.capabilities.deliveryEnabled) return [];
   const applyAvailable = command.apply_attempts < view.capabilities.maxApplyAttempts && due(command.next_apply_at, now);
   const receiptAvailable = command.readback_attempts < view.capabilities.maxReceiptAttempts && due(command.next_receipt_at, now);
-  if (command.state === "pending" && !command.review_required) return applyAvailable ? ["dispatch"] : [];
+  if (command.state === "pending" && !command.review_required) return applyAvailable && (!command.lifecycleAction || (command.lifecycleAction==="CANCEL"?view.capabilities.cancellationEnabled&&Date.parse(command.effectiveAt??"")<=now:command.lifecycleAction==="MIGRATE_PLAN"?view.capabilities.migrationEnabled&&proofFresh(command.financialObservedAt??null,now)&&Date.parse(command.effectiveAt??"")<=now:["REACTIVATE","REFUND_REVOKE"].includes(command.lifecycleAction)?view.capabilities.restorationEnabled&&proofFresh(command.financialObservedAt??null,now)&&Date.parse(command.effectiveAt??"")<=now:view.capabilities.suspensionEnabled&&proofFresh(command.effectiveAt??null,now))) ? ["dispatch"] : [];
   if (command.state === "processing") return receiptAvailable && command.lease_until && Date.parse(command.lease_until) <= now ? ["reconcile"] : [];
-  const actions: ("reconcile" | "retry_exact")[] = receiptAvailable && ["unknown", "delivered", "blocked"].includes(command.state) ? ["reconcile"] : [];
+  const actions: ("reconcile" | "retry_exact" | "fence_suspension" | "fence_migration" | "fence_restoration")[] = receiptAvailable && ["unknown", "delivered", "blocked"].includes(command.state) ? ["reconcile"] : [];
+  if(command.lifecycleAction==="REACTIVATE"||command.lifecycleAction==="REFUND_REVOKE"){
+    if(view.capabilities.restorationEnabled&&["unknown","blocked"].includes(command.state)&&!command.receipt&&!command.fence&&command.apply_attempts>0&&command.fence_attempts!==undefined&&command.fence_attempts<12&&due(command.next_fence_at??null,now)&&command.financialObservedAt&&now-Date.parse(command.financialObservedAt)>300_000)actions.push("fence_restoration");
+    return actions;
+  }
+  if(command.lifecycleAction==="MIGRATE_PLAN"){
+    if(view.capabilities.migrationEnabled&&["unknown","blocked"].includes(command.state)&&!command.receipt&&!command.fence&&command.apply_attempts>0&&
+      command.fence_attempts!==undefined&&command.fence_attempts<12&&due(command.next_fence_at??null,now)&&command.financialObservedAt&&now-Date.parse(command.financialObservedAt)>300_000)actions.push("fence_migration");
+    return actions;
+  }
+  if(command.lifecycleAction==="SUSPEND"){
+    if(view.capabilities.suspensionEnabled&&["unknown","blocked"].includes(command.state)&&!command.receipt&&!command.fence&&command.apply_attempts>0&&
+      command.fence_attempts!==undefined&&command.fence_attempts<12&&due(command.next_fence_at??null,now)&&command.effectiveAt&&now-Date.parse(command.effectiveAt)>300_000)actions.push("fence_suspension");
+    return actions;
+  }
+  if(command.lifecycleAction==="CANCEL") {
+    if(view.capabilities.cancellationEnabled && Date.parse(command.effectiveAt??"")<=now && command.state==="unknown" && !command.receipt && !command.review_required && command.apply_attempts>0 && applyAvailable && proofFresh(command.last_not_found_at,now))actions.push("retry_exact");
+    return actions;
+  }
   const decision = view.decisions.find(d => d.id === command.decision_id);
   if (command.state === "unknown" && !command.receipt && !command.review_required && command.apply_attempts > 0 && applyAvailable &&
     proofFresh(command.last_not_found_at, now) && command.last_not_found_proof_revision !== null && decision?.proof_state === "verified" &&
@@ -178,7 +292,7 @@ export function licenseOrigin(value: string): string | null {
   } catch { return null; }
 }
 export const deliveryLabels: Record<string, string> = { pending: "Aguardando entrega", processing: "Em processamento",
-  unknown: "Resultado incerto", delivered: "Entrega registrada", blocked: "Entrega bloqueada" };
+  unknown: "Resultado incerto", delivered: "Entrega registrada", blocked: "Entrega bloqueada", superseded:"Retirada definitivamente" };
 export const proofLabels: Record<string, string> = { prepared: "Termos preparados", checking: "Verificação em andamento",
   verified: "Pagamento verificado", needs_attention: "Pagamento requer atenção" };
 export const proofOutcomeLabels: Record<string, string> = { settled_verified: "Liquidação verificada", unpaid_verified: "Pagamento não liquidado",
@@ -195,7 +309,7 @@ export function readActionResult(action: LicenseAction, value: unknown): Record<
   } else if (action.action === "verify_and_queue") {
     if (result.decisionId !== action.decisionId || !["pending", "processing", "unknown", "delivered", "blocked", "needs_attention"].includes(string(result.state)) ||
       !(result.commandId === null || typeof result.commandId === "string" && result.commandId.length > 0)) return invalid();
-  } else if (result.commandId !== action.commandId || !["pending", "processing", "unknown", "delivered", "blocked"].includes(string(result.state)) ||
+  } else if (result.commandId !== action.commandId || !["pending", "processing", "unknown", "delivered", "blocked", ...(["fence_suspension","fence_migration","fence_restoration"].includes(action.action)?["superseded"]:[])].includes(string(result.state)) ||
     !(result.reviewRequired === null || typeof result.reviewRequired === "string")) return invalid();
   return result;
 }

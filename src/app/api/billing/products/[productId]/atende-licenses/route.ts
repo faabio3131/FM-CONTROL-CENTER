@@ -50,16 +50,36 @@ export async function POST(request: Request, { params }: Context) {
     const productId = (await params).productId; nativeUuid(productId);
     const body = await boundedBody(request);
     const action = body.action;
-    const field = action === "publish_mapping" || action === "prepare" ? "input" :
-      action === "verify_and_queue" ? "decisionId" : action === "dispatch" || action === "reconcile" || action === "retry_exact" ? "commandId" : null;
+    const field = action === "publish_mapping" || action === "prepare" || action === "publish_cancellation_policy" || action === "schedule_cancellation" || action === "publish_suspend_policy" || action === "publish_suspend_due" || action === "request_suspension" || action === "retire_suspension" || action === "publish_migration_policy" || action === "prepare_migration" || action === "retire_migration" || action === "replace_migration" || action === "publish_restoration_policy" || action === "request_restoration" || action === "retire_restoration" || action === "schedule_lifecycle_job" || action === "cancel_lifecycle_job" || action === "disable_lifecycle_recovery" ? "input" :
+      action === "verify_and_queue" || action === "verify_migration" ? "decisionId" : action === "dispatch" || action === "reconcile" || action === "retry_exact" || action === "fence_suspension" || action === "fence_migration" || action === "fence_restoration" ? "commandId" : null;
     if (!field || !licenseExact(body, ["action", "password", field]) || typeof body.password !== "string" || body.password.length > 128)
       deny("payload_invalid", 400);
     const proof = await verifyPasswordStepUp(requestHeaders, body.password);
     if (proof.userId !== context.userId) throw new StepUpRequiredError();
     const result = action === "publish_mapping" ? await service.publishMapping(context, proof, productId, body.input) :
       action === "prepare" ? await service.prepare(context, proof, productId, body.input) :
+      action === "publish_cancellation_policy" ? await service.publishCancellationPolicy(context,proof,productId,body.input) :
+      action === "schedule_cancellation" ? await service.scheduleCancellation(context,proof,productId,body.input) :
+      action === "publish_suspend_policy" ? await service.publishSuspendPolicy(context,proof,productId,body.input) :
+      action === "publish_suspend_due" ? await service.publishSuspendDue(context,proof,productId,body.input) :
+      action === "request_suspension" ? await service.requestSuspension(context,proof,productId,body.input) :
+      action === "retire_suspension" ? await service.retireSuspension(context,proof,productId,body.input) :
+      action === "publish_migration_policy" ? await service.publishMigrationPolicy(context,proof,productId,body.input) :
+      action === "prepare_migration" ? await service.prepareMigration(context,proof,productId,body.input) :
+      action === "retire_migration" ? await service.retireMigration(context,proof,productId,body.input) :
+      action === "replace_migration" ? await service.replaceMigration(context,proof,productId,body.input) :
+      action === "verify_migration" ? await service.verifyMigration(context,proof,productId,body.decisionId as string) :
+      action === "fence_migration" ? await service.fenceMigration(context,proof,productId,body.commandId as string) :
+      action === "publish_restoration_policy" ? await service.publishRestorationPolicy(context,proof,productId,body.input) :
+      action === "request_restoration" ? await service.requestRestoration(context,proof,productId,body.input) :
+      action === "retire_restoration" ? await service.retireRestoration(context,proof,productId,body.input) :
+      action === "fence_restoration" ? await service.fenceRestoration(context,proof,productId,body.commandId as string) :
+      action === "schedule_lifecycle_job" ? await service.scheduleLifecycleJob(context,proof,productId,body.input) :
+      action === "cancel_lifecycle_job" ? await service.cancelLifecycleJob(context,proof,productId,body.input) :
+      action === "disable_lifecycle_recovery" ? await service.disableLifecycleRecovery(context,proof,productId,body.input) :
       action === "verify_and_queue" ? await service.verifyAndQueue(context, proof, productId, body.decisionId as string) :
       action === "dispatch" ? await service.dispatch(context, proof, productId, body.commandId as string) :
+      action === "fence_suspension" ? await service.fenceSuspension(context,proof,productId,body.commandId as string) :
       action === "retry_exact" ? await service.retryExact(context, proof, productId, body.commandId as string) :
       await service.reconcile(context, proof, productId, body.commandId as string);
     return NextResponse.json({ result }, { headers: noStore });

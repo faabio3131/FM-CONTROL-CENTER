@@ -5,6 +5,7 @@ import { and, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type {
   BillingPreparationView,
+  AtendeRenewalInvoiceTerms,
   BillingProductPlanView,
   BillingProductRouteView,
   ProductBillingAuthorityRepository,
@@ -24,7 +25,7 @@ import {
   billingSubscriptions,
 } from "@/infrastructure/db/billing-schema";
 import { productDefinitions, sourceDefinitions } from "@/infrastructure/db/platform-schema";
-import { atendeNativeLicenseMappings } from "@/infrastructure/db/atende-native-license-schema";
+import { atendeNativeLicenseMappings, atendeNativeLicenseBindings, atendeNativeLicenseOutbox, atendeNativeLicenseDecisions } from "@/infrastructure/db/atende-native-license-schema";
 import { ATENDE_T12_SHA256, ATENDE_T12_VERSION } from "@/domain/billing/atende-native-license";
 import { readIronPlanMappings, resolveIronPlanMapping, type IronVersionedPlanMapping } from "@/domain/billing/iron-versioned-plan-mapping";
 
@@ -387,8 +388,11 @@ export class PostgresProductBillingAuthorityRepository implements ProductBilling
     planCode: string;
     idempotencyKey: string;
     payloadHash: string;
+    renewal?: AtendeRenewalInvoiceTerms;
   }): Promise<BillingPreparationView> {
     return db.transaction(async (tx) => {
+      // Match the native-license product lock before subscription/offer locks.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"fmcc.atende.license.v1:"+input.tenantId+":"+input.productId},0))`);
       // Different idempotency keys may target the same SaaS tenant concurrently.
       // Serialize before checking bindings/subscriptions to prevent duplicate invoices.
       const subscriptionLockScope = [
@@ -429,7 +433,7 @@ export class PostgresProductBillingAuthorityRepository implements ProductBilling
           amountMinor: billingInvoices.amountMinor,
           currency: billingInvoices.currency,
           invoiceStatus: billingInvoices.status,
-          planCode: billingSubscriptions.planCode,
+          planCode: sql<string>`COALESCE((SELECT m.plan_code FROM fmcc_atende_native_license_decision d JOIN fmcc_atende_native_license_mapping m ON m.tenant_id=d.tenant_id AND m.product_id=d.product_id AND m.id::text=d.terms->>'mappingId' WHERE d.tenant_id=${billingInvoices.tenantId} AND d.product_id=${billingInvoices.productId} AND d.invoice_id=${billingInvoices.id} AND d.operation_kind='GRANT'), ${billingSubscriptions.planCode})`,
           gatewayAccountId: billingInvoices.gatewayAccountId,
           provider: billingGatewayAccounts.provider,
           environment: billingGatewayAccounts.environment,
@@ -476,6 +480,7 @@ export class PostgresProductBillingAuthorityRepository implements ProductBilling
         eq(productDefinitions.status, "active"),
       )).limit(1);
       if (!product) throw new Error("billing.product_not_found");
+      if (input.renewal && product.slug !== "atendevendeia") throw new Error("billing.atende_renewal_product_invalid");
 
       const [plan] = await tx.select().from(billingProductPlans).where(and(
         eq(billingProductPlans.tenantId, input.tenantId),
@@ -541,6 +546,7 @@ export class PostgresProductBillingAuthorityRepository implements ProductBilling
       )).limit(1);
 
       if (!binding) {
+        if(input.renewal) throw new Error("billing.atende_renewal_binding_required");
         const [customer] = await tx.insert(billingCustomers).values({
           tenantId: input.tenantId,
           externalCustomerId: "pending:" + randomUUID(),
@@ -566,6 +572,62 @@ export class PostgresProductBillingAuthorityRepository implements ProductBilling
           ? ["pending", "active", "past_due", "suspended"]
           : ["pending", "active", "past_due"]),
       )).for("update").limit(3);
+
+      if(product.slug==='atendevendeia'){
+        const [knownLicense]=await tx.select().from(atendeNativeLicenseBindings).where(and(eq(atendeNativeLicenseBindings.tenantId,input.tenantId),
+          eq(atendeNativeLicenseBindings.productId,input.productId),eq(atendeNativeLicenseBindings.localTenantId,input.externalTenantId))).for('update').limit(1);
+        if(knownLicense?.lifecycleStatus==='CANCELLED'||knownLicense?.reviewRequired)throw new Error('billing.atende_terminal_or_review_required');
+      }
+      if (input.renewal) {
+        const t=input.renewal, live=liveRows[0];
+        if(liveRows.length!==1 || live.status!=="active" || live.planCode!==plan.planCode ||
+          route.provider!=="asaas" || route.environment!=="production" || live.supersedes)
+          throw new Error("billing.atende_renewal_subscription_invalid");
+        const native=await tx.select().from(atendeNativeLicenseBindings).where(and(
+          eq(atendeNativeLicenseBindings.tenantId,input.tenantId),eq(atendeNativeLicenseBindings.productId,input.productId),
+          eq(atendeNativeLicenseBindings.subscriptionId,live.id),eq(atendeNativeLicenseBindings.customerId,binding.customerId),
+          eq(atendeNativeLicenseBindings.localTenantId,input.externalTenantId))).for("update").limit(2);
+        const b=native[0];
+        if(native.length!==1 || !b || b.lifecycleStatus!=="ACTIVE" || b.lastRevision!==t.expectedRevision || b.reviewRequired || !b.projectionSha256 ||
+          b.periodEnd?.toISOString()!==t.periodStart || Date.parse(t.periodEnd)<=Date.now())
+          throw new Error("billing.atende_renewal_predecessor_invalid");
+        const [mapping]=await tx.select().from(atendeNativeLicenseMappings).where(and(
+          eq(atendeNativeLicenseMappings.tenantId,input.tenantId),eq(atendeNativeLicenseMappings.productId,input.productId),
+          eq(atendeNativeLicenseMappings.id,b.mappingId))).limit(1);
+        if(!mapping || mapping.planCode!==live.planCode || mapping.planId!==plan.id || mapping.amountMinor!==plan.amountMinor)
+          throw new Error("billing.atende_renewal_offer_changed");
+        const [prior]=await tx.select({receipt:atendeNativeLicenseOutbox.receipt,review:atendeNativeLicenseOutbox.reviewRequired,
+          proof:atendeNativeLicenseDecisions.proofOutcome,invoiceStatus:billingInvoices.status,paymentStatus:billingProviderPayments.status})
+          .from(atendeNativeLicenseOutbox).innerJoin(atendeNativeLicenseDecisions,and(
+            eq(atendeNativeLicenseDecisions.tenantId,atendeNativeLicenseOutbox.tenantId),eq(atendeNativeLicenseDecisions.id,atendeNativeLicenseOutbox.decisionId)))
+          .innerJoin(billingInvoices,and(eq(billingInvoices.tenantId,atendeNativeLicenseOutbox.tenantId),
+            eq(billingInvoices.id,atendeNativeLicenseOutbox.invoiceId),eq(billingInvoices.subscriptionId,live.id)))
+          .innerJoin(billingProviderPayments,and(eq(billingProviderPayments.tenantId,billingInvoices.tenantId),
+            eq(billingProviderPayments.invoiceId,billingInvoices.id),eq(billingProviderPayments.gatewayAccountId,billingInvoices.gatewayAccountId)))
+          .where(and(eq(atendeNativeLicenseOutbox.tenantId,input.tenantId),eq(atendeNativeLicenseOutbox.productId,input.productId),
+            eq(atendeNativeLicenseOutbox.licenseId,b.id),eq(atendeNativeLicenseOutbox.revision,b.lastRevision),
+            eq(atendeNativeLicenseOutbox.state,"delivered"))).limit(1);
+        if(!prior || prior.review || prior.proof!=="settled_verified" || prior.invoiceStatus!=="paid" || prior.paymentStatus!=="received" ||
+          !prior.receipt || (prior.receipt as Record<string,unknown>).projection_sha256!==b.projectionSha256)
+          throw new Error("billing.atende_renewal_predecessor_review_required");
+        const unresolved=await tx.execute(sql`SELECT 1 FROM fmcc_atende_native_license_decision d
+          LEFT JOIN fmcc_atende_native_license_outbox o ON o.tenant_id=d.tenant_id AND o.id=d.command_id
+          WHERE d.tenant_id=${input.tenantId} AND d.license_id=${b.id} AND
+          (o.id IS NULL OR o.state<>'delivered' OR o.review_required IS NOT NULL) AND NOT ((d.operation_kind='SUSPEND' AND (d.proof_state='superseded' OR (d.proof_state='needs_attention' AND o.id IS NULL))) OR (d.operation_kind IN ('MIGRATE_PLAN','REACTIVATE','REFUND_REVOKE') AND d.proof_state='superseded' AND EXISTS (SELECT 1 FROM fmcc_atende_native_license_decision replacement WHERE replacement.tenant_id=d.tenant_id AND replacement.product_id=d.product_id AND replacement.license_id=d.license_id AND replacement.invoice_id=d.invoice_id AND replacement.operation_kind=d.operation_kind AND replacement.proof_state<>'superseded'))) LIMIT 1`);
+        if(unresolved.rows.length)throw new Error("billing.atende_renewal_prior_command_unresolved");
+        const conflicting=await tx.execute(sql`SELECT 1 FROM fmcc_billing_invoice WHERE tenant_id=${input.tenantId}
+          AND subscription_id=${live.id} AND (status='pending' OR period_end>${t.periodStart}::timestamptz) LIMIT 1`);
+        if(conflicting.rows.length)throw new Error("billing.atende_renewal_invoice_exists");
+        const [invoice]=await tx.insert(billingInvoices).values({tenantId:input.tenantId,productId:input.productId,
+          customerId:binding.customerId,subscriptionId:live.id,gatewayAccountId:route.gatewayAccountId,
+          currency:"BRL",amountMinor:plan.amountMinor,status:"pending",periodEnd:new Date(t.periodEnd)}).returning({id:billingInvoices.id,status:billingInvoices.status});
+        await tx.insert(billingCommandRequests).values({tenantId:input.tenantId,productId:input.productId,
+          idempotencyKey:input.idempotencyKey,action:"prepare_subscription_invoice",payloadHash:input.payloadHash,resultInvoiceId:invoice.id});
+        return {productId:input.productId,externalTenantId:input.externalTenantId,customerId:binding.customerId,
+          subscriptionId:live.id,invoiceId:invoice.id,planCode:live.planCode,amountMinor:plan.amountMinor,currency:"BRL" as const,
+          gatewayAccountId:route.gatewayAccountId,gatewayProvider:route.provider,gatewayEnvironment:asEnvironment(route.environment),
+          invoiceStatus:invoice.status,idempotentReplay:false};
+      }
 
       // Reopen exactly the original pending checkout after a reload or lost
       // idempotency key. Never create a second subscription or reprice an invoice.
