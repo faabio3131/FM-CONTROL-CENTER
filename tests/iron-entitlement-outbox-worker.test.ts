@@ -149,17 +149,21 @@ describe("IRON first purchase from a trial (commercial code differs from IRON pl
     const { result, posted } = await run("ACTIVE");
     expect(result).toBe("delivered");
     expect(posted.map(p => p.body.action)).toEqual(["subscription.plan.transition", "subscription.status.sync"]);
-    expect(posted[0].body).toMatchObject({ expectedSubscriptionId: trialSub, planCode: "IRON_PRO", planVersion: 1, transitionKind: "PLAN_CHANGE" });
+    expect(posted[0].body).toMatchObject({ expectedSubscriptionId: trialSub, planCode: "IRON_PRO", planVersion: 1, transitionKind: "PLAN_CHANGE", paidThrough: paidRows.rows[0].paid_through.toISOString() });
     expect(posted[1].body).toMatchObject({ expectedSubscriptionId: newSub, entitlementStatus: "ACTIVE", paidThrough: expect.any(String) });
     expect(posted.map(p => p.key)).toEqual(["fmcc-cakto-plan-" + outbox, "fmcc-cakto-license-" + outbox]);
   });
 
-  it("reopens an expired (suspended) trial before moving it to the paid plan", async () => {
+  it("replaces a suspended trial with the paid plan without an intermediate unpaid activation", async () => {
     const { result, posted } = await run("SUSPENDED");
     expect(result).toBe("delivered");
-    expect(posted.map(p => p.body.action)).toEqual(["subscription.status.sync", "subscription.plan.transition", "subscription.status.sync"]);
-    expect(posted[0]).toMatchObject({ key: "fmcc-cakto-reopen-" + outbox, body: { expectedSubscriptionId: trialSub, entitlementStatus: "ACTIVE" } });
-    expect(posted[0].body).not.toHaveProperty("paidThrough");
+    expect(posted.map(p => p.body.action)).toEqual(["subscription.plan.transition", "subscription.status.sync"]);
+    expect(posted[0]).toMatchObject({ key: "fmcc-cakto-plan-" + outbox, body: {
+      expectedSubscriptionId: trialSub, planCode: "IRON_PRO",
+      paidThrough: paidRows.rows[0].paid_through.toISOString(),
+    } });
+    expect(posted[1].body).toMatchObject({expectedSubscriptionId:newSub, entitlementStatus:"ACTIVE",
+      paidThrough:paidRows.rows[0].paid_through.toISOString()});
   });
 
   it("blocks without calling IRON when the commercial plan has no recorded mapping", async () => {
