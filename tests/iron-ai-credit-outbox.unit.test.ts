@@ -5,6 +5,8 @@ const jobId="be53bd75-bf52-42cf-abd0-8b9b43a79bbd";
 const invoice="fa9c7a11-5725-4495-bc16-f09a86c52d3e";
 const gym="00d4727a-03d4-4d5a-915f-b2a3e45f6dc0";
 const env = {
+  FMCC_IRON_BILLING_TENANT_ID:'tenant-credit-ci',
+  FMCC_IRON_PRODUCT_ID:'17590f18-b4f9-48dd-bda1-6b6e50ee790a',
   FMCC_IRON_CONTROL_PLANE_URL:"https://api.ironfitcore.com.br/api/v1/control-plane/fmcc",
   FMCC_IRON_CONTROL_PLANE_TOKEN:"test-only-secret-credit-worker-123456789000",
 };
@@ -15,6 +17,9 @@ function harness(event:"GRANT"|"REVOKE", order:"paid"|"refunded"="paid", status=
   const query=vi.fn(async (sql:string, values:unknown[]=[])=>{
     const q=sql.toLowerCase();
     statements.push(q);
+    if (q.includes('iron.credits_delivery_attempts_exhausted')) expect(values).toEqual([env.FMCC_IRON_BILLING_TENANT_ID,env.FMCC_IRON_PRODUCT_ID]);
+    if (q.includes('returning id,order_id,event_type,attempts,claim_token')) expect(values.slice(1)).toEqual([env.FMCC_IRON_BILLING_TENANT_ID,env.FMCC_IRON_PRODUCT_ID]);
+    if (q.includes('select o.gym_id')) expect(values.slice(3)).toEqual([env.FMCC_IRON_BILLING_TENANT_ID,env.FMCC_IRON_PRODUCT_ID]);
     if(q.includes("iron.credits_delivery_attempts_exhausted")) return {rows:[],rowCount:0};
     if(q.includes("returning id,order_id,event_type,attempts,claim_token"))
       return {rows:[{id:jobId,order_id:invoice,event_type:event,attempts:1,claim_token:invoice}],rowCount:1};
@@ -105,4 +110,11 @@ it("reports an exhausted expired lease as blocked instead of silent idle", async
   const worker = new IronAiCreditOutboxWorker({query} as never, env, request);
   expect(await worker.processOne()).toBe("blocked");
   expect(request).not.toHaveBeenCalled();
+});
+
+it('refuses to mutate outbox without the configured FM tenant and product',async()=>{
+  const query=vi.fn();
+  const worker=new IronAiCreditOutboxWorker({query} as never,{...env,FMCC_IRON_PRODUCT_ID:''},vi.fn() as unknown as typeof fetch);
+  await expect(worker.processOne()).rejects.toThrow('iron.credits_delivery_config_missing');
+  expect(query).not.toHaveBeenCalled();
 });

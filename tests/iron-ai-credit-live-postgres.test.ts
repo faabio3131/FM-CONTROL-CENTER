@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { pool } from "@/infrastructure/db/client";
 import { IronBillingLedgerMaterializer } from "@/infrastructure/metrics/iron-billing-ledger-materializer";
 import { IronAiCreditBilling } from "@/application/billing/iron-ai-credit-billing";
+import { IronAiCreditOutboxWorker } from "@/application/billing/iron-ai-credit-outbox-worker";
 import { recoverBlockedIronAiCredit } from "@/application/billing/recover-blocked-iron-ai-credit";
 import type { TenantContext } from "@/domain/security/tenant-context";
 
@@ -112,6 +113,29 @@ describe("IRON paid AI credits V1 real isolated PostgreSQL, no external Cakto", 
     readback.orders.set(payment,actual);
     expect(await new CaktoIronReadbackInbox(env,readback.transport).processOne()).toBe("applied");
     expect(await inbox.processOne()).toBe("idle");
+    // The order belongs to this gym, not a mutable plan row. The original
+    // subscription remains immutable in the order even after a valid upgrade.
+    const original=(await pool.query<{subscription_id:string}>("SELECT subscription_id FROM fmcc_iron_ai_credit_order WHERE id=$1",[orderId])).rows[0].subscription_id;
+    await pool.query("UPDATE fmcc_billing_subscription SET status='cancelled' WHERE id=$1",[original]);
+    const successor=(await pool.query<{id:string}>("INSERT INTO fmcc_billing_subscription(tenant_id,product_id,customer_id,plan_code,status,paid_through,supersedes_subscription_id) VALUES($1,$2,$3,'IRON_START_M_2026','active',now()+interval '30 days',$4) RETURNING id",[tenant,productId,customerId,original])).rows[0].id;
+    const sent: Array<{url:string;body:unknown}>=[];
+    const transport=(async(input:RequestInfo|URL,init?:RequestInit)=>{
+      sent.push({url:String(input),body:JSON.parse(String(init?.body))});
+      return new Response(null,{status:200});
+    }) as typeof fetch;
+    const workerEnv={...env,FMCC_IRON_CONTROL_PLANE_URL:"https://api.ironfitcore.com.br/api/v1/control-plane/fmcc",FMCC_IRON_CONTROL_PLANE_TOKEN:"ci-only-control-plane-token-credit-test"};
+    const foreignWorker=new IronAiCreditOutboxWorker(pool,{...workerEnv,FMCC_IRON_BILLING_TENANT_ID:tenant+"-foreign"},transport);
+    expect(await foreignWorker.processOne()).toBe("idle");
+    expect(sent).toHaveLength(0);
+    const worker=new IronAiCreditOutboxWorker(pool,workerEnv,transport);
+    expect(await worker.processOne()).toBe("delivered");
+    expect(sent).toHaveLength(1);
+    expect(sent[0].body).toMatchObject({tenantId:gym,sourceInvoiceId:orderId,paymentStatus:"PAID"});
+    expect(await worker.processOne()).toBe("idle");
+    // Restore only synthetic test state for the following independent gross
+    // billing assertions; there is no production or external provider call.
+    await pool.query("DELETE FROM fmcc_billing_subscription WHERE id=$1",[successor]);
+    await pool.query("UPDATE fmcc_billing_subscription SET status='active' WHERE id=$1",[original]);
     const refund=signed("refund",19.9,payment);
     expect(await inbox.accept("ai_credits",refund.headers,refund.raw)).toBe("queued");
     expect(await inbox.accept("ai_credits",refund.headers,refund.raw)).toBe("duplicate");
