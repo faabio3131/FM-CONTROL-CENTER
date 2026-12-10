@@ -19,7 +19,7 @@ jobs:
     env:
       FMCC_CAKTO_READBACK_ENABLED: ${{ vars.FMCC_CAKTO_READBACK_ENABLED }}
       FMCC_AUTOMATION_BASE_URL: ${{ vars.FMCC_AUTOMATION_BASE_URL }}
-      FMCC_ALERT_AUTOMATION_SCHEDULER_SECRET: ${{ secrets.FMCC_ALERT_AUTOMATION_SCHEDULER_SECRET }}
+      FMCC_IRON_CAKTO_READBACK_WORKER_SECRET: ${{ secrets.FMCC_IRON_CAKTO_READBACK_WORKER_SECRET }}
     steps:
       - name: Enforce Cakto commercial activation gate
         id: gate
@@ -31,7 +31,7 @@ jobs:
             echo "ready=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [[ -z "$FMCC_AUTOMATION_BASE_URL" || -z "$FMCC_ALERT_AUTOMATION_SCHEDULER_SECRET" ]]; then
+          if [[ -z "$FMCC_AUTOMATION_BASE_URL" || -z "$FMCC_IRON_CAKTO_READBACK_WORKER_SECRET" ]]; then
             echo "::error::Cakto READ enabled but automation URL/secret missing."
             exit 1
           fi
@@ -39,7 +39,7 @@ jobs:
             https://app.fmcommand.com.br|https://app.fmcommand.com.br/) ;;
             *) echo "::error::Cakto worker URL must be the approved FM Command V1 HTTPS host."; exit 1 ;;
           esac
-          echo "::add-mask::$FMCC_ALERT_AUTOMATION_SCHEDULER_SECRET"
+          echo "::add-mask::$FMCC_IRON_CAKTO_READBACK_WORKER_SECRET"
           echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Drain up to twelve durable observations through Cakto READ
@@ -54,7 +54,7 @@ jobs:
           for i in $(seq 1 12); do
           status="$(curl --silent --show-error --max-time 35 --output "$response_file" --write-out '%{http_code}' \
             --request POST \
-            --header "Authorization: Bearer $FMCC_ALERT_AUTOMATION_SCHEDULER_SECRET" \
+            --header "Authorization: Bearer $FMCC_IRON_CAKTO_READBACK_WORKER_SECRET" \
             --header "X-Correlation-ID: $correlation" \
             "${FMCC_AUTOMATION_BASE_URL%/}/api/internal/automation/iron/cakto-readback/drain")"
           if [[ "$status" != "200" ]]; then

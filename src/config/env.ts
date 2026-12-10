@@ -52,3 +52,23 @@ export function alertAutomationEnv() {
   }
   return { schedulerSecret } as const;
 }
+
+/** Each financial worker owns a distinct capability token, never the alert scheduler token. */
+export function ironFinancialWorkerSecret(capability: "credits" | "entitlements" | "readback", env: NodeJS.ProcessEnv = process.env): string {
+  const keys = {
+    credits: "FMCC_IRON_CREDIT_WORKER_SECRET",
+    entitlements: "FMCC_IRON_ENTITLEMENT_WORKER_SECRET",
+    readback: "FMCC_IRON_CAKTO_READBACK_WORKER_SECRET",
+  } as const;
+  const selected = env[keys[capability]];
+  if (!selected || selected.length < 32 || selected.length > 255 || /\s/.test(selected)) {
+    throw new Error("config.iron_financial_worker_secret_invalid");
+  }
+  const others = [...Object.values(keys).filter(key => key !== keys[capability]),
+    "FMCC_ALERT_AUTOMATION_SCHEDULER_SECRET", "FMCC_IRON_ASAAS_WEBHOOK_WORKER_SECRET",
+    "FMCC_IRON_OUTBOX_WORKER_SECRET", "FMCC_IRON_CONTROL_PLANE_TOKEN", "FMCC_CAKTO_WEBHOOK_SECRET"];
+  if (others.some(key => env[key]?.trim() === selected)) {
+    throw new Error("config.iron_financial_worker_secret_reused");
+  }
+  return selected;
+}

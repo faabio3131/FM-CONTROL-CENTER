@@ -27,3 +27,6 @@
 
 ### DELTA pós-auditoria — reversão e cobertura
 Reembolso da última competência recalcula a vigência paga remanescente sem apagar a trilha da fatura. Assinatura cancelada não é reaberta por reembolso; entrega de cancelamento existente segue a cobertura remanescente. Recuperação paga exige prova do primeiro ciclo (inclusive histórico posteriormente revertido), sem usar competência revertida para nova cobertura. Regressão PostgreSQL no fluxo integral sintético; CI pendente. Sem alteração real de provider ou dados.
+
+### Isolamento de capacidades agendadas
+Cada rota usa token exclusivo: `FMCC_IRON_CREDIT_WORKER_SECRET`, `FMCC_IRON_ENTITLEMENT_WORKER_SECRET`, `FMCC_IRON_CAKTO_READBACK_WORKER_SECRET`. O workflow correspondente usa apenas seu segredo. Provisionar valores diferentes e verificar operação em homologação antes da promoção; não copiar o token de alertas. Falha/ausência de configuração deve impedir operações. Cancelamento de recorrência anterior tem resultado validado separadamente, inclusive `failed` e `not_configured`. Este delta não altera credenciais reais nem ativa rotinas externas.

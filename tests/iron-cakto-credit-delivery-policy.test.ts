@@ -6,7 +6,8 @@ describe("FM Command V1 signed one-time IRON Cakto credits delivery",()=>{
     const workflow=readFileSync(".github/workflows/fmcc-iron-cakto-credit-delivery.yml","utf8");
     expect(workflow).toContain("FMCC_CAKTO_CREDITS_OUTBOX_ENABLED");
     expect(workflow).toContain("/api/internal/automation/iron/ai-credits/drain");
-    expect(workflow).toContain("FMCC_ALERT_AUTOMATION_SCHEDULER_SECRET");
+    expect(workflow).toContain("FMCC_IRON_CREDIT_WORKER_SECRET");
+    expect(workflow).not.toContain("FMCC_ALERT_AUTOMATION_SCHEDULER_SECRET");
     expect(workflow).toContain("https://app.fmcommand.com.br");
     expect(workflow).not.toContain("FMCC_CAKTO_OUTBOX_ENABLED }}");
   });

@@ -376,3 +376,6 @@ A candidata F9 reconciliada da PR #151 deve preservar o billing, a licença e os
 
 ### 10/12/2026 — IRON, fechamento de reversões financeiras (candidata)
 Reconciliado paidThrough após reversão, prova histórica da primeira cobrança e preservação do cancelamento. Regressão no PostgreSQL descartável. Gate e demais achados no CURRENT #243; sem deploy ou nova revisão independente antecipada.
+
+### 10/12/2026 — IRON, isolamento de automação financeira
+Créditos, entitlements e READ Cakto exigem três capacidades de máquina distintas, sem fallback ao scheduler de alertas. Rotinas agendadas restringem destino ao host canônico e não imprimem corpo de resposta. Gate de entitlement valida também resultado do cancelamento de recorrência antiga. Configuração física conjunta dos três tokens no Vault/runtime e secrets GitHub é obrigatória antes de habilitação; não configurada por este delta. CI deve testar negativas de autorização e regra #317. Não antecipar revisão independente antes do fechamento interno integral.

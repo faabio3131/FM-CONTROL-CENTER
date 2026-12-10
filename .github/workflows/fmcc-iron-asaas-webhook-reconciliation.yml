@@ -30,8 +30,8 @@ jobs:
             exit 0
           fi
           case "$FMCC_IRON_ASAAS_RECONCILER_BASE_URL" in
-            https://*) ;;
-            *) echo "::error::Worker URL must use HTTPS"; exit 1 ;;
+            https://app.fmcommand.com.br|https://app.fmcommand.com.br/) ;;
+            *) echo "::error::Worker URL must be the approved FM Command V1 HTTPS host"; exit 1 ;;
           esac
           echo "::add-mask::$FMCC_IRON_ASAAS_WEBHOOK_WORKER_SECRET"
           echo "ready=true" >> "$GITHUB_OUTPUT"
@@ -39,7 +39,8 @@ jobs:
         if: steps.gate.outputs.ready == 'true'
         shell: bash
         run: |
-          curl --fail-with-body --silent --show-error --max-time 30 \
+          curl --fail --silent --show-error --max-time 30 \
+            --output /dev/null \
             --request POST \
             --header "Authorization: Bearer $FMCC_IRON_ASAAS_WEBHOOK_WORKER_SECRET" \
             --header "Cache-Control: no-store" \
