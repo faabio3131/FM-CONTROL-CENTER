@@ -1,5 +1,5 @@
 // Historical difference-payment quotes are test fixtures, never a live #317 operation.
-export function ironDifferenceSandboxEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+export function ironDifferenceSandboxEnabled(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
   if (env.FMCC_IRON_DIFFERENCE_CHANGE_SANDBOX !== "true" ||
       !["test", "development"].includes(env.NODE_ENV ?? "")) return false;
   try {
