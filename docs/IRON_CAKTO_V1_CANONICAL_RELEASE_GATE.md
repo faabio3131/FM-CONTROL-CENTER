@@ -19,3 +19,8 @@
 - Checkout assistido: autorização agora exige tenant corporativo de billing IRON, billing:write, owner/admin e step-up do mesmo ator antes do lookup. Corpo limitado e estrito. Nenhuma operação de pagamento real.
 - Entitlement outbox: claims esgotados e expirados são marcados blocked, sem novo envio, limpando token antigo e desbloqueando o FIFO conforme sua semântica terminal existente. Read-model prioriza assinatura ativa/past_due/suspended sobre upgrade pendente/cancelado. Regressões no mesmo gate PostgreSQL.
 - Evidência/CI pendente na candidata; checkpoint IRON #243. Nenhum deploy, alteração de preço, credencial ou migration.
+
+### 10/12/2026 — DELTA de fronteira legada e recuperação (candidata)
+- #241 integrada após 6/6 CI e parecer independente delta aprovado. A rota de diferença de preço e a cotação histórica ficam exclusivamente em sandbox local explícito; produção jamais reabre esse mecanismo. Regra #317 permanece autoridade.
+- Fila histórica Asaas: claims esgotados abandonados são bloqueados antes da seleção FIFO, com fence de token e escopo IRON/tenant; não habilita Asaas no lançamento. Inicialização de migrations permite nova chamada explícita após rejeição, sem fingir sucesso.
+- Scripts de certificação com escrita exigem banco local descartável explícito, e restore smoke exige alvo distinto previsto, permissões 0700 e pg_restore fail-closed. Gates pendentes; sem deploy, migration física ou alteração financeira real. CURRENT backend #243.

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import pg from "pg";
+import { assertBillingCertificationDatabase } from "./assert-billing-certification-db.mjs";
+assertBillingCertificationDatabase();
 const pool=new pg.Pool({connectionString:process.env.DATABASE_URL,max:3});
 const tenant="pilot-cert";
 try {

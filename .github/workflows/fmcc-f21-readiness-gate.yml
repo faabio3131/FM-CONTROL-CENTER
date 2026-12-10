@@ -43,6 +43,7 @@ jobs:
       PGPASSWORD: postgres
       PGDATABASE: fmcc
       FMCC_RESTORE_DATABASE: fmcc_restore_smoke
+      FMCC_DISPOSABLE_RESTORE_SMOKE: "YES"
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5

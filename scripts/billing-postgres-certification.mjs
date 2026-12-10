@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import pg from "pg";
+import { assertBillingCertificationDatabase } from "./assert-billing-certification-db.mjs";
+assertBillingCertificationDatabase();
 const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
 try {
   await client.connect();

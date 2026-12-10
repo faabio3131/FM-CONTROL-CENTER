@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import pg from "pg";
+import { assertBillingCertificationDatabase } from "./assert-billing-certification-db.mjs";
+assertBillingCertificationDatabase();
 
 /**
  * Disposable PostgreSQL 18 certification only.

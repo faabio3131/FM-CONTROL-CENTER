@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { IronCommerceProvisioning, verifyIronCommerceBearer } from "@/application/billing/iron-commerce-provisioning";
 import { pool } from "@/infrastructure/db/client";
 import { BodyTooLargeError, readLimitedBody } from "@/infrastructure/http/read-limited-body";
+import { ironDifferenceSandboxEnabled } from "@/config/iron-difference-sandbox";
 
 export const dynamic = "force-dynamic";
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -24,7 +25,7 @@ export async function POST(request: Request) {
   // cycle through the regular Cakto checkout of the higher plan, inside the
   // window before renewal. The difference-payment flow below has no live Cakto
   // adapter; it runs only in the disposable sandbox and never persists otherwise.
-  if (process.env.FMCC_IRON_DIFFERENCE_CHANGE_SANDBOX !== "true")
+  if (!ironDifferenceSandboxEnabled())
     return NextResponse.json({ error: "iron.change_at_renewal_checkout" }, { status: 409, headers });
   try {
     const result = await new IronCommerceProvisioning().current({ gymId, expectedSubscriptionId, targetPlanCode });
