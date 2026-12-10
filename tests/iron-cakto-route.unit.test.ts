@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ context: vi.fn(), stepUp: vi.fn(), configure: vi.fn() }));
+const mocks = vi.hoisted(() => ({ context: vi.fn(), stepUp: vi.fn(), configure: vi.fn(), checkout: vi.fn() }));
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 vi.mock("../src/application/security/resolve-tenant-context", () => ({ resolveTenantContext: mocks.context }));
 vi.mock("../src/application/security/password-step-up", () => ({
@@ -8,7 +8,11 @@ vi.mock("../src/application/security/password-step-up", () => ({
 }));
 vi.mock("../src/infrastructure/billing/postgres-iron-cakto-route", () => ({ configureIronCaktoRoute: mocks.configure }));
 
+vi.mock("../src/application/billing/cakto-iron-product-billing", () => ({
+  CaktoIronProductBilling: class { checkoutUrl = mocks.checkout; },
+}));
 import { POST } from "../src/app/api/billing/products/[productId]/iron-cakto-route/route";
+import { POST as checkoutPost } from "../src/app/api/billing/iron/cakto/checkout/route";
 
 const TENANT = "fm-tenant", PRODUCT = "784c4ad0-7d31-40c4-8160-91261e486b04";
 const call = (body: unknown, productId = PRODUCT) => POST(new Request("http://localhost/x", {
@@ -60,5 +64,45 @@ describe("IRON Cakto receiving account route", () => {
     const res = await call(valid);
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ error: "billing.iron_cakto_route_unavailable" });
+  });
+});
+
+describe("IRON assisted checkout canonical tenant scope", () => {
+  const invoiceId = "11111111-2222-4333-8444-555555555555";
+  const request = () => new Request("http://localhost/x", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ invoiceId, password: "ci-only-password" }),
+  });
+  beforeEach(() => {
+    vi.clearAllMocks();
+    process.env.FMCC_IRON_BILLING_TENANT_ID = TENANT;
+    mocks.context.mockResolvedValue({ tenantId: TENANT, userId: "u1", role: "owner", correlationId: "c1" });
+    mocks.stepUp.mockResolvedValue({ userId: "u1" });
+    mocks.checkout.mockResolvedValue("https://pay.cakto.com.br/ci-only");
+  });
+  it("rejects another tenant's owner and nonbilling role before step-up or invoice lookup", async () => {
+    mocks.context.mockResolvedValueOnce({ tenantId: "foreign", userId: "u2", role: "owner", correlationId: "c2" });
+    expect((await checkoutPost(request())).status).toBe(403);
+    mocks.context.mockResolvedValueOnce({ tenantId: TENANT, userId: "u2", role: "viewer", correlationId: "c2" });
+    expect((await checkoutPost(request())).status).toBe(403);
+    expect(mocks.stepUp).not.toHaveBeenCalled();
+    expect(mocks.checkout).not.toHaveBeenCalled();
+  });
+  it("requires same actor step-up and fails closed without a billing tenant", async () => {
+    mocks.stepUp.mockResolvedValueOnce({ userId: "other" });
+    expect((await checkoutPost(request())).status).toBe(403);
+    const ok = await checkoutPost(request());
+    expect(ok.status).toBe(200);
+    expect(mocks.checkout).toHaveBeenCalledWith(invoiceId);
+    expect(mocks.checkout).toHaveBeenCalledTimes(1);
+    const prior = process.env.FMCC_IRON_BILLING_TENANT_ID;
+    try {
+      delete process.env.FMCC_IRON_BILLING_TENANT_ID;
+      expect((await checkoutPost(request())).status).toBe(403);
+    } finally {
+      if (prior === undefined) delete process.env.FMCC_IRON_BILLING_TENANT_ID;
+      else process.env.FMCC_IRON_BILLING_TENANT_ID = prior;
+    }
+    expect(mocks.checkout).toHaveBeenCalledTimes(1);
   });
 });
