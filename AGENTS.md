@@ -382,3 +382,5 @@ Créditos, entitlements e READ Cakto exigem três capacidades de máquina distin
 
 ### Regra #317 — especificação de evidência
 O verificador CLI de Start→Growth aceita somente cobrança integral na janela vigente, competência preservada, liquidação e cancelamento verificados e ausência de cobrança duplicada. Regressões históricas de diferencial/downgrade continuam exclusivamente no fixture SQLite, sem valor de homologação comercial. Não aceitar a aprovação desse fixture como prova da política #317.
+
+- Reteste do delta #242: os dois fixtures de trial tinham instantes calculados separadamente, podendo fabricar divergência paidThrough/periodEnd por 1 ms. Corrigida a origem do fixture, sem relaxar a validação financeira. Removida linha em branco excedente do fixture legado. CI integral do novo HEAD obrigatória.

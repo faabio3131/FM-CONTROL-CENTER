@@ -43,4 +43,3 @@ export function verifyLegacySandboxStartGrowth(e) {
     license.paymentId === delta.providerPaymentId && instant(license.activatedAt) >= instant(delta.at) &&
     instant(license.activatedAt) < renewal, 'licença vinculada ao pagamento');
 }
-

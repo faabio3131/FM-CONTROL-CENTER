@@ -117,7 +117,10 @@ describe("IRON canonical entitlement delivery contract", () => {
 describe("IRON first purchase from a trial (commercial code differs from IRON plan code)", () => {
   const trialSub = "7a8c1f2e-1b3d-4c5e-8f9a-0b1c2d3e4f50";
   const newSub = "1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b";
-  const paidRows = { rows: [{ gym_id: gym, plan_code: "IRON_PRO_M_2026", invoice_status: "paid", subscription_status: "active", paid_through: new Date(Date.now() + 30 * 86_400_000), invoice_period_end: new Date(Date.now() + 30 * 86_400_000) }] };
+  // One canonical instant for the invoice and the subscription. Two Date.now()
+  // calls can straddle a millisecond and fabricate an unpaid period.
+  const paidUntil = new Date(Date.now() + 30 * 86_400_000);
+  const paidRows = { rows: [{ gym_id: gym, plan_code: "IRON_PRO_M_2026", invoice_status: "paid", subscription_status: "active", paid_through: paidUntil, invoice_period_end: new Date(paidUntil) }] };
   const claim = { rows: [{ id: outbox, tenant_id: "fm-tenant", product_id: "iron-product", invoice_id: invoice, subscription_id: "billing-sub", event_type: "LICENSE_ACTIVATE", attempts: 1, claim_token: "lease" }] };
   const pool = (mapping: { rows: Array<{ config: Record<string, unknown> }>; rowCount: number } = mappingRows) => ({ query: async (sql: string) => {
     if (sql.includes("RETURNING id, tenant_id")) return claim;
