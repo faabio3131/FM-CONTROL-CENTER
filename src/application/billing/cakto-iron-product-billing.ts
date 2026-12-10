@@ -1,4 +1,5 @@
 import type { PaymentEvent } from "@/domain/billing/cakto-payment-provider-contract";
+import { ironUpgradeAtRenewal } from "@/domain/billing/iron-upgrade-at-renewal";
 import { createHash } from "node:crypto";
 import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { CaktoPaymentProvider } from "@/infrastructure/subscription/cakto-payment-provider";
@@ -65,6 +66,20 @@ export class CaktoIronProductBilling {
     const r = await this.boundInvoice(invoiceId);
     if (r.invoice.status !== "pending" || r.subscription.status !== "pending")
       throw new Error("cakto.invoice_not_pending");
+    if (r.subscription.supersedesSubscriptionId) {
+      const [source] = await db.select({ subscription:billingSubscriptions,plan:billingProductPlans })
+        .from(billingSubscriptions).innerJoin(billingProductPlans,and(
+          eq(billingProductPlans.tenantId,billingSubscriptions.tenantId),
+          eq(billingProductPlans.productId,billingSubscriptions.productId),
+          eq(billingProductPlans.planCode,billingSubscriptions.planCode)))
+        .where(and(eq(billingSubscriptions.tenantId,this.tenantId),
+          eq(billingSubscriptions.productId,this.productId),
+          eq(billingSubscriptions.customerId,r.subscription.customerId),
+          eq(billingSubscriptions.id,r.subscription.supersedesSubscriptionId))).limit(1);
+      if(!source || source.subscription.status!=="active" ||
+        !ironUpgradeAtRenewal({...source.plan,paidThrough:source.subscription.paidThrough},r.plan,new Date()).allowed)
+        throw new Error("cakto.readback_upgrade_authority_changed");
+    }
     const interval = r.plan.interval === "monthly" ? "month" : r.plan.interval === "yearly" ? "year" : null;
     if (!interval) throw new Error("cakto.invoice_interval_invalid");
     const result = await this.provider.createSubscription({
@@ -183,8 +198,31 @@ export class CaktoIronProductBilling {
             eq(billingSubscriptions.customerId, subscription.customerId),
             eq(billingSubscriptions.id, subscription.supersedesSubscriptionId),
           )).for("update").limit(1);
-          if (!superseded) throw new Error("cakto.superseded_subscription_missing");
-          if (superseded.paidThrough && superseded.paidThrough > base) base = superseded.paidThrough;
+          if (!superseded || superseded.status !== "active" || !superseded.paidThrough ||
+              event.occurredAt < anchor.createdAt)
+            throw new Error("cakto.readback_upgrade_authority_changed");
+          // Checkout is not settlement authority. Revalidate the source and
+          // exact paid period under lock, using the authenticated payment date.
+          const [sourcePlan] = await tx.select().from(billingProductPlans).where(and(
+            eq(billingProductPlans.tenantId,this.tenantId),eq(billingProductPlans.productId,this.productId),
+            eq(billingProductPlans.planCode,superseded.planCode))).for("update").limit(1);
+          const [targetPlan] = await tx.select().from(billingProductPlans).where(and(
+            eq(billingProductPlans.tenantId,this.tenantId),eq(billingProductPlans.productId,this.productId),
+            eq(billingProductPlans.planCode,subscription.planCode))).for("update").limit(1);
+          if(!sourcePlan || !targetPlan || targetPlan.status!=="active" ||
+             targetPlan.amountMinor!==anchor.amountMinor || targetPlan.interval!==binding.plan.interval ||
+             !ironUpgradeAtRenewal({...sourcePlan,paidThrough:superseded.paidThrough},targetPlan,event.occurredAt).allowed)
+            throw new Error("cakto.readback_upgrade_authority_changed");
+          const paidSource = await tx.select({id:billingInvoices.id}).from(billingInvoices)
+            .innerJoin(billingProviderPayments,and(eq(billingProviderPayments.tenantId,billingInvoices.tenantId),
+              eq(billingProviderPayments.invoiceId,billingInvoices.id),
+              eq(billingProviderPayments.gatewayAccountId,billingInvoices.gatewayAccountId)))
+            .where(and(eq(billingInvoices.tenantId,this.tenantId),eq(billingInvoices.productId,this.productId),
+              eq(billingInvoices.customerId,superseded.customerId),eq(billingInvoices.subscriptionId,superseded.id),
+              eq(billingInvoices.status,"paid"),eq(billingInvoices.periodEnd,superseded.paidThrough),
+              eq(billingProviderPayments.status,"received"))).limit(2);
+          if(paidSource.length!==1) throw new Error("cakto.readback_upgrade_authority_changed");
+          base=superseded.paidThrough;
         }
         const periodEnd = advanceIronPaidCycle(base, binding.plan.interval as "monthly" | "yearly");
         const invoiceId = sourceEvent === "purchase_approved" ? anchor.id :

@@ -93,9 +93,9 @@ export class CaktoIronReadbackInbox {
       state=outcome;
     }catch(e){
       const message=e instanceof Error?e.message:"";
-      code=/^cakto\.readback_(binding_invalid|timestamp_invalid|not_confirmed|unavailable|unmatched|busy|lease_lost)$/.test(message)?
+      code=/^cakto\.readback_(binding_invalid|timestamp_invalid|not_confirmed|unavailable|unmatched|busy|lease_lost|upgrade_authority_changed)$/.test(message)?
         message:"cakto.readback_processing_failed";
-      state=job.attempts>=12||code==="cakto.readback_binding_invalid"?"blocked":"retry";
+      state=job.attempts>=12||code==="cakto.readback_binding_invalid"||code==="cakto.readback_upgrade_authority_changed"?"blocked":"retry";
     }
     try{
     const result=await client.query(`UPDATE fmcc_iron_cakto_readback_inbox SET status=$3,

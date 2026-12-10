@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
 import { caktoReadbackFixture, ciCaktoReadEnv } from "./fixtures/cakto-readback-fixture";
 import { pool } from "@/infrastructure/db/client";
-import { CaktoIronProductBilling } from "@/application/billing/cakto-iron-product-billing";
+import { CaktoIronProductBilling, advanceIronPaidCycle } from "@/application/billing/cakto-iron-product-billing";
 import { IronSupersededCancelWorker } from "@/application/billing/iron-superseded-cancel-worker";
 import { IronEntitlementOutboxWorker } from "@/application/billing/iron-entitlement-outbox-worker";
 import { PostgresProductBillingAuthorityRepository } from "@/infrastructure/billing/postgres-product-billing-authority-repository";
@@ -102,6 +102,7 @@ describe("IRON upgrade at renewal (disposable PostgreSQL)", () => {
     // Renewal now three days away: inside the five-day window.
     const renewal = new Date(Date.now() + 3 * DAY);
     await pool.query("UPDATE fmcc_billing_subscription SET paid_through=$2 WHERE id=$1", [ids.start, renewal]);
+    await pool.query("UPDATE fmcc_billing_invoice SET period_end=$3 WHERE subscription_id=$1 AND period_end=$2 AND status='paid'",[ids.start,paidThrough,renewal]);
     expect(paidThrough.getTime()).not.toBe(renewal.getTime());
     const first = await prepare("IRON_GROWTH_M_2026", "first");
     const again = await prepare("IRON_GROWTH_M_2026", "second");
@@ -118,13 +119,20 @@ describe("IRON upgrade at renewal (disposable PostgreSQL)", () => {
     const billing = new CaktoIronProductBilling(cfg(), readback.transport);
     expect(await billing.checkoutUrl(first.invoiceId)).toContain("sck=" + first.invoiceId);
     const paid = notification("purchase_approved", randomUUID(), first.invoiceId, 297, "offer_growth");
+    for(const [status,through] of [["active",new Date(+renewal+30*DAY)],["cancelled",renewal],["active",null]] as const){
+      await pool.query("UPDATE fmcc_billing_subscription SET status=$2,paid_through=$3 WHERE id=$1",[ids.start,status,through]);
+      await expect(billing.handleWebhook(paid.headers,paid.raw)).rejects.toThrow("cakto.readback_upgrade_authority_changed");
+      expect((await pool.query("SELECT status FROM fmcc_billing_subscription WHERE id=$1",[first.subscriptionId])).rows[0].status).toBe("pending");
+      expect((await pool.query("SELECT count(*)::int n FROM fmcc_billing_iron_entitlement_outbox WHERE tenant_id=$1",[tenant])).rows[0].n).toBe(0);
+    }
+    await pool.query("UPDATE fmcc_billing_subscription SET status='active',paid_through=$2 WHERE id=$1",[ids.start,renewal]);
     expect(await billing.handleWebhook(paid.headers, paid.raw)).toBe("applied");
 
     const growth = (await pool.query("SELECT status,paid_through FROM fmcc_billing_subscription WHERE id=$1", [first.subscriptionId])).rows[0];
-    const expectedEnd = new Date(renewal); expectedEnd.setUTCMonth(expectedEnd.getUTCMonth() + 1);
+    const expectedEnd = advanceIronPaidCycle(renewal,"monthly");
     expect(growth.status).toBe("active");
     // First Growth cycle starts when the paid Start period ends: no day paid twice.
-    expect(Math.abs(growth.paid_through.getTime() - expectedEnd.getTime())).toBeLessThan(3 * DAY);
+    expect(growth.paid_through.getTime()).toBe(expectedEnd.getTime());
     expect(growth.paid_through.getTime()).toBeGreaterThan(renewal.getTime() + 27 * DAY);
     const old = (await pool.query("SELECT status,provider_cancel_status FROM fmcc_billing_subscription WHERE id=$1", [ids.start])).rows[0];
     expect(old).toEqual({ status: "cancelled", provider_cancel_status: "pending" });
