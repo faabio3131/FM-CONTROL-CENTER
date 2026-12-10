@@ -75,8 +75,9 @@ export class PostgresProductBillingAuthorityRepository implements ProductBilling
       eq(billingCustomerBindings.tenantId, tenantId),
       eq(billingCustomerBindings.productId, productId),
       eq(billingCustomerBindings.externalTenantId, gymId),
-      // A prepared-but-unpaid upgrade never replaces the plan the gym is paying for.
-    )).orderBy(sql`CASE WHEN ${billingSubscriptions.status} = 'pending' AND ${billingSubscriptions.supersedesSubscriptionId} IS NOT NULL THEN 1 ELSE 0 END`,
+      // A pending or cancelled upgrade never replaces a still-live subscription.
+    )).orderBy(sql`CASE WHEN ${billingSubscriptions.status} IN ('active','past_due','suspended') THEN 0
+      WHEN ${billingSubscriptions.status} = 'pending' THEN 1 ELSE 2 END`,
       desc(billingSubscriptions.createdAt), desc(billingSubscriptions.id)).limit(1);
     if (!subscription) return { subscription: null, invoices: [], historyTruncated: false, scheduleAnchor: null, caktoManagementAvailable: false };
 

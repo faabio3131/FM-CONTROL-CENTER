@@ -74,7 +74,27 @@ afterAll(async () => {
 
 describe("IRON upgrade at renewal (disposable PostgreSQL)", () => {
   dbIt("opens only inside the window, starts the paid cycle at the old period end and stops the old recurrence", async () => {
-    const { paidThrough } = await seed(20);
+    const { paidThrough, startOrder } = await seed(20);
+    // Reproduce the persisted shape of two renewals: separate invoice/payment,
+    // but the signed and verified event still points to the original sck.
+    await pool.query("UPDATE fmcc_billing_invoice SET period_end=$2 WHERE id=$1",
+      [ids.startInvoice, new Date(paidThrough.getTime() - 60 * DAY)]);
+    for (const days of [30, 0]) {
+      const cycle = (await pool.query("INSERT INTO fmcc_billing_invoice(tenant_id,product_id,customer_id,subscription_id,gateway_account_id,amount_minor,status,period_end) VALUES($1,$2,$3,$4,$5,14700,'paid',$6) RETURNING id",
+        [tenant, productId, ids.customer, ids.start, ids.gateway, new Date(paidThrough.getTime() - days * DAY)])).rows[0].id;
+      const order = randomUUID();
+      await pool.query("INSERT INTO fmcc_billing_provider_payment(tenant_id,invoice_id,gateway_account_id,external_payment_id,status) VALUES($1,$2,$3,$4,'received')",
+        [tenant, cycle, ids.gateway, order]);
+      await pool.query("INSERT INTO fmcc_billing_gateway_event(tenant_id,gateway_account_id,external_event_id,status,event_type,external_payment_id,external_reference,payload_fingerprint,processed_at) VALUES($1,$2,$3,'processed','payment_confirmed',$4,$5,'ci',now())",
+        [tenant, ids.gateway, "cakto:payment_confirmed:" + order, order, ids.startInvoice]);
+    }
+    expect((await pool.query("SELECT count(*)::int AS n FROM fmcc_billing_invoice WHERE tenant_id=$1 AND subscription_id=$2 AND status='paid'", [tenant, ids.start])).rows[0].n).toBe(3);
+    // A terminal abandoned upgrade is history, not the currently contracted plan.
+    const abandoned = (await pool.query("INSERT INTO fmcc_billing_subscription(tenant_id,product_id,customer_id,plan_code,status,supersedes_subscription_id,created_at) VALUES($1,$2,$3,'IRON_GROWTH_M_2026','cancelled',$4,now()+interval '1 second') RETURNING id",
+      [tenant, productId, ids.customer, ids.start])).rows[0].id;
+    expect((await repo.readIronCommerceCustomer(tenant, productId, gym)).subscription?.subscriptionId).toBe(ids.start);
+    await pool.query("DELETE FROM fmcc_billing_subscription WHERE tenant_id=$1 AND id=$2", [tenant, abandoned]);
+
     await expect(prepare("IRON_GROWTH_M_2026")).rejects.toThrow("billing.iron_upgrade_window_not_open");
     await expect(prepare("IRON_BASIC_M_2026")).rejects.toThrow("billing.iron_upgrade_not_allowed");
     await expect(prepare("IRON_START_M_2026")).rejects.toThrow("billing.subscription_exists");
@@ -138,7 +158,33 @@ describe("IRON upgrade at renewal (disposable PostgreSQL)", () => {
       calls.push(input); return "cancelled" as const; } }));
     expect(await worker.processOne()).toBe("cancelled");
     expect(await worker.processOne()).toBe("idle");
-    expect(calls).toEqual([expect.objectContaining({ invoiceId: ids.startInvoice, planCode: "IRON_START_M_2026", amountMinor: 14700, interval: "month" })]);
+    expect(calls).toEqual([{ invoiceId: ids.startInvoice, paymentId: startOrder, planCode: "IRON_START_M_2026", amountMinor: 14700, interval: "month" }]);
     expect((await pool.query("SELECT provider_cancel_status FROM fmcc_billing_subscription WHERE id=$1", [ids.start])).rows[0].provider_cancel_status).toBe("done");
+
+    // A crash on the 12th claim must not hold later Cakto events hostage.
+    const poison = (await pool.query(`INSERT INTO fmcc_billing_iron_entitlement_outbox
+      (tenant_id,product_id,invoice_id,subscription_id,event_type,idempotency_key,status,attempts,lease_until,claim_token,created_at)
+      VALUES($1,$2,$3,$4,'LICENSE_ACTIVATE','cakto:ci-exhausted','processing',12,now()-interval '1 minute',gen_random_uuid(),now()-interval '3 minutes') RETURNING id`,
+      [tenant, productId, first.invoiceId, first.subscriptionId])).rows[0].id;
+    const next = (await pool.query(`INSERT INTO fmcc_billing_iron_entitlement_outbox
+      (tenant_id,product_id,invoice_id,subscription_id,event_type,idempotency_key,status)
+      VALUES($1,$2,$3,$4,'LICENSE_ACTIVATE','cakto:ci-next','pending') RETURNING id`,
+      [tenant, productId, first.invoiceId, first.subscriptionId])).rows[0].id;
+    const deliveredKeys: Array<string | null> = [];
+    const existingIron = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).endsWith("/snapshot")) return new Response(JSON.stringify({ subscriptions: [
+        { tenant_id: gym, plan_code: "IRON_GROWTH", external_id: growthSub, status: "ACTIVE" },
+      ] }));
+      deliveredKeys.push(new Headers(init?.headers).get("idempotency-key"));
+      return new Response(JSON.stringify({ result: { status: "ACTIVE" } }));
+    }) as typeof fetch;
+    const recovery = new IronEntitlementOutboxWorker(pool, { FMCC_IRON_BILLING_TENANT_ID: tenant,
+      FMCC_IRON_PRODUCT_ID: productId, FMCC_IRON_CONTROL_PLANE_URL: "https://api.ironfitcore.com.br/api/v1/control-plane/fmcc",
+      FMCC_IRON_CONTROL_PLANE_TOKEN: "ci-only-" + "t".repeat(40) }, existingIron);
+    expect(await recovery.processOne()).toBe("delivered");
+    expect(deliveredKeys).toEqual(["fmcc-cakto-license-" + next]);
+    expect((await pool.query("SELECT status,claim_token,lease_until,last_error_code FROM fmcc_billing_iron_entitlement_outbox WHERE id=$1", [poison])).rows[0])
+      .toEqual({ status: "blocked", claim_token: null, lease_until: null, last_error_code: "iron.delivery_attempts_exhausted" });
+    expect(await recovery.processOne()).toBe("idle");
   });
 });

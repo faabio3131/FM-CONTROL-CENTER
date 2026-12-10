@@ -41,7 +41,10 @@ export class IronSupersededCancelWorker {
         WHERE tenant_id=$1 AND id=$2 AND provider_cancel_status='pending'`,
         [tenantId, row.id, status, error, attempts, nextMinutes, now]);
     try {
-      // Only the original signed purchase of this subscription identifies its Cakto recurrence.
+      // Renewals create new ledger invoices, but their verified gateway event's
+      // external_reference remains the original checkout invoice (sck).
+      // The self-reference equality below deliberately selects only that anchor;
+      // never choose the newest payment or an arbitrary invoice. Ambiguity fails closed.
       const anchors = await this.pool.query(`
         SELECT i.id AS invoice_id, p.external_payment_id, i.amount_minor, pl.interval
         FROM fmcc_billing_invoice i

@@ -82,6 +82,23 @@ export class IronEntitlementOutboxWorker {
     const productId = this.env.FMCC_IRON_PRODUCT_ID ?? "";
     if (!/^[A-Za-z0-9._:-]{3,128}$/.test(tenantId) || !UUID.test(productId))
       throw new Error("iron.delivery_scope_not_configured");
+    // A process can die on its final allowed attempt. Quarantine only expired
+    // or unclaimed exhausted Cakto jobs, otherwise FIFO blocks later invoices
+    // forever. Clear the old token so an expired owner cannot acknowledge it.
+    await this.pool.query(`
+      WITH exhausted AS (
+        SELECT id FROM fmcc_billing_iron_entitlement_outbox
+        WHERE tenant_id=$1 AND product_id=$2 AND idempotency_key LIKE 'cakto:%'
+          AND attempts >= 12
+          AND (status IN ('pending','retry')
+            OR (status='processing' AND (lease_until IS NULL OR lease_until<=now())))
+        ORDER BY created_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
+      )
+      UPDATE fmcc_billing_iron_entitlement_outbox o SET status='blocked',
+        lease_until=NULL, claim_token=NULL, last_error_code='iron.delivery_attempts_exhausted',
+        updated_at=now()
+      FROM exhausted WHERE o.id=exhausted.id AND o.tenant_id=$1 AND o.product_id=$2
+    `, [tenantId, productId]);
     const result = await this.pool.query(`
       UPDATE fmcc_billing_iron_entitlement_outbox SET
         status='processing', claim_token=$1, lease_until=now()+interval '90 seconds',
