@@ -24,3 +24,6 @@
 - #241 integrada após 6/6 CI e parecer independente delta aprovado. A rota de diferença de preço e a cotação histórica ficam exclusivamente em sandbox local explícito; produção jamais reabre esse mecanismo. Regra #317 permanece autoridade.
 - Fila histórica Asaas: claims esgotados abandonados são bloqueados antes da seleção FIFO, com fence de token e escopo IRON/tenant; não habilita Asaas no lançamento. Inicialização de migrations permite nova chamada explícita após rejeição, sem fingir sucesso.
 - Scripts de certificação com escrita exigem banco local descartável explícito, e restore smoke exige alvo distinto previsto, permissões 0700 e pg_restore fail-closed. Gates pendentes; sem deploy, migration física ou alteração financeira real. CURRENT backend #243.
+
+### DELTA pós-auditoria — reversão e cobertura
+Reembolso da última competência recalcula a vigência paga remanescente sem apagar a trilha da fatura. Assinatura cancelada não é reaberta por reembolso; entrega de cancelamento existente segue a cobertura remanescente. Recuperação paga exige prova do primeiro ciclo (inclusive histórico posteriormente revertido), sem usar competência revertida para nova cobertura. Regressão PostgreSQL no fluxo integral sintético; CI pendente. Sem alteração real de provider ou dados.

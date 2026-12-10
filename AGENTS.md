@@ -373,3 +373,6 @@ Gates: HEAD exato, Foundation, PostgreSQL, F21, Cognitive no Command, Core 2/2 n
 ### F9 — FinOps IA FM no Command (22/10/2026)
 
 A candidata F9 reconciliada da PR #151 deve preservar o billing, a licença e os gates P01/F3 atuais de main. Custo de IA é despesa da FM Tecnologia, não cobrança ao cliente. A API e o painel de leitura de uso técnico têm assinatura S2S exclusiva e ficam OFF por padrão; custo desconhecido não é zero, subtotal não é fatura do fornecedor e moedas nunca são agregadas sem regra cambial. Assinatura/cliente/tenant são vinculados ao produto canônico e a seleção de clientes não autoriza acesso de outro produto. Evidência: docs/governance/VENDE_F9_CORE_FINOPS_COMMAND_INTEGRATION_2026-10-22.md. Core PR #2 integrada somente na branch candidata `feat/ai-service-v1`; Core PR #1 continua Draft. CI 4/4 no SHA exato antes de merge. Nenhuma credencial real, deploy ou homologação externa.
+
+### 10/12/2026 — IRON, fechamento de reversões financeiras (candidata)
+Reconciliado paidThrough após reversão, prova histórica da primeira cobrança e preservação do cancelamento. Regressão no PostgreSQL descartável. Gate e demais achados no CURRENT #243; sem deploy ou nova revisão independente antecipada.

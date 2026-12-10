@@ -1,6 +1,6 @@
 import type { PaymentEvent } from "@/domain/billing/cakto-payment-provider-contract";
 import { createHash } from "node:crypto";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { CaktoPaymentProvider } from "@/infrastructure/subscription/cakto-payment-provider";
 import { db } from "@/infrastructure/db/client";
 import { billingGatewayAccounts, billingGatewayEvents, billingInvoices, billingIronEntitlementOutbox, billingProductPlans, billingProviderPayments, billingSubscriptions } from "@/infrastructure/db/billing-schema";
@@ -144,9 +144,20 @@ export class CaktoIronProductBilling {
       }
       if (isPayment && sourceEvent === "purchase_approved" && !(anchor.status === "pending" && subscription.status === "pending"))
         return "duplicate" as const;
-      if (isPayment && (sourceEvent === "subscription_renewed" || sourceEvent === "subscription_late_recovered") &&
-        !(anchor.status === "paid" && ["active", "past_due"].includes(subscription.status) && subscription.paidThrough))
-        throw new Error("cakto.renewal_without_confirmed_initial_cycle");
+      if (isPayment && (sourceEvent === "subscription_renewed" || sourceEvent === "subscription_late_recovered")) {
+        // A reversed initial invoice remains historical proof of an actual first cycle,
+        // but a refund-before-payment must never manufacture that proof.
+        const [initialPayment] = await tx.select({ id: billingProviderPayments.id })
+          .from(billingProviderPayments).where(and(
+            eq(billingProviderPayments.tenantId, this.tenantId),
+            eq(billingProviderPayments.gatewayAccountId, binding.gateway.id),
+            eq(billingProviderPayments.invoiceId, anchor.id),
+            inArray(billingProviderPayments.status, ["received", "refunded"]),
+          )).limit(1);
+        if (!["paid", "refunded"].includes(anchor.status) || !anchor.periodEnd ||
+            !initialPayment || !["active", "past_due"].includes(subscription.status))
+          throw new Error("cakto.renewal_without_confirmed_initial_cycle");
+      }
 
       // The gateway event is immutable and scoped to FM-owned account, no raw payload or PII.
       const [receipt] = await tx.insert(billingGatewayEvents).values({
@@ -241,24 +252,56 @@ export class CaktoIronProductBilling {
           .where(and(eq(billingInvoices.tenantId, this.tenantId), eq(billingInvoices.id, affected.id)));
         if (affected.periodEnd && subscription.paidThrough &&
             affected.periodEnd.getTime() === subscription.paidThrough.getTime()) {
-          await tx.update(billingSubscriptions).set({ status: "past_due" })
-            .where(and(eq(billingSubscriptions.tenantId, this.tenantId), eq(billingSubscriptions.id, subscription.id)));
-          await tx.insert(billingIronEntitlementOutbox).values({
-            tenantId: this.tenantId, productId: this.productId,
-            invoiceId: affected.id, subscriptionId: subscription.id,
-            eventType: "LICENSE_SUSPEND", idempotencyKey: "cakto:refund:" + paymentRef,
-          }).onConflictDoNothing();
+          // Paid-through represents surviving paid coverage, not a reversed term.
+          const [remaining] = await tx.select({ periodEnd: billingInvoices.periodEnd })
+            .from(billingInvoices).where(and(
+              eq(billingInvoices.tenantId, this.tenantId),
+              eq(billingInvoices.productId, this.productId),
+              eq(billingInvoices.subscriptionId, subscription.id),
+              eq(billingInvoices.status, "paid"),
+              isNotNull(billingInvoices.periodEnd),
+            )).orderBy(desc(billingInvoices.periodEnd), desc(billingInvoices.id)).limit(1);
+          const paidThrough = remaining?.periodEnd ?? null;
+          const cancelled = subscription.status === "cancelled";
+          await tx.update(billingSubscriptions).set({
+            paidThrough, status: cancelled ? "cancelled" : "past_due",
+          }).where(and(eq(billingSubscriptions.tenantId, this.tenantId), eq(billingSubscriptions.id, subscription.id)));
+          if (cancelled) {
+            // Do not resurrect a cancelled/superseded subscription or emit a new
+            // suspension for its old plan. Shorten an existing cancellation's
+            // deferred delivery to the surviving paid term, if one exists.
+            await tx.update(billingIronEntitlementOutbox).set({
+              availableAt: new Date(Math.max(Date.now(), paidThrough?.getTime() ?? Date.now())),
+            }).where(and(
+              eq(billingIronEntitlementOutbox.tenantId, this.tenantId),
+              eq(billingIronEntitlementOutbox.productId, this.productId),
+              eq(billingIronEntitlementOutbox.subscriptionId, subscription.id),
+              eq(billingIronEntitlementOutbox.eventType, "LICENSE_CANCEL"),
+              inArray(billingIronEntitlementOutbox.status, ["pending", "retry"]),
+            ));
+          } else {
+            await tx.insert(billingIronEntitlementOutbox).values({
+              tenantId: this.tenantId, productId: this.productId,
+              invoiceId: affected.id, subscriptionId: subscription.id,
+              eventType: "LICENSE_SUSPEND", idempotencyKey: "cakto:refund:" + paymentRef,
+            }).onConflictDoNothing();
+          }
         }
         return "applied" as const;
       }
 
+      // A cancellation after a reversal must still reach the license boundary.
+      // Prefer the surviving paid term; a fully reversed subscription can use
+      // its latest confirmed historical invoice for cancellation only.
       const [latestPaid] = await tx.select().from(billingInvoices).where(and(
         eq(billingInvoices.tenantId, this.tenantId),
+        eq(billingInvoices.productId, this.productId),
         eq(billingInvoices.subscriptionId, subscription.id),
         eq(billingInvoices.status, "paid"),
-      )).orderBy(desc(billingInvoices.createdAt)).limit(1);
-      if (!latestPaid) return "ignored" as const;
-      if (isLate && ["active", "past_due"].includes(subscription.status)) {
+        isNotNull(billingInvoices.periodEnd),
+      )).orderBy(desc(billingInvoices.periodEnd), desc(billingInvoices.id)).limit(1);
+      if (isLate && !latestPaid) return "ignored" as const;
+      if (isLate && latestPaid && ["active", "past_due"].includes(subscription.status)) {
         await tx.update(billingSubscriptions).set({ status: "past_due" })
           .where(and(eq(billingSubscriptions.tenantId, this.tenantId), eq(billingSubscriptions.id, subscription.id)));
         const graceDays = this.env.FMCC_IRON_GRACE_DAYS === undefined ? 3 : Number(this.env.FMCC_IRON_GRACE_DAYS);
@@ -274,11 +317,19 @@ export class CaktoIronProductBilling {
         return "applied" as const;
       }
       if (isCancel && ["active", "past_due"].includes(subscription.status)) {
+        const cancellationInvoice = latestPaid ?? (await tx.select().from(billingInvoices).where(and(
+          eq(billingInvoices.tenantId, this.tenantId),
+          eq(billingInvoices.productId, this.productId),
+          eq(billingInvoices.subscriptionId, subscription.id),
+          eq(billingInvoices.status, "refunded"),
+          isNotNull(billingInvoices.periodEnd),
+        )).orderBy(desc(billingInvoices.periodEnd), desc(billingInvoices.id)).limit(1))[0];
+        if (!cancellationInvoice) return "ignored" as const;
         await tx.update(billingSubscriptions).set({ status: "cancelled" })
           .where(and(eq(billingSubscriptions.tenantId, this.tenantId), eq(billingSubscriptions.id, subscription.id)));
         await tx.insert(billingIronEntitlementOutbox).values({
           tenantId: this.tenantId, productId: this.productId,
-          invoiceId: latestPaid.id, subscriptionId: subscription.id,
+          invoiceId: cancellationInvoice.id, subscriptionId: subscription.id,
           eventType: "LICENSE_CANCEL",
           idempotencyKey: "cakto:cancel:" + paymentRef,
           availableAt: new Date(Math.max(Date.now(), subscription.paidThrough?.getTime() ?? Date.now())),
