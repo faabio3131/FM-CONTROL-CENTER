@@ -24,10 +24,13 @@ export function ironUpgradeAtRenewal(
   target: { amountMinor: number; interval: string },
   now: Date,
 ): IronUpgradeCheck {
-  if (current.interval !== target.interval) return { allowed: false, reason: "interval_mismatch" };
-  if (!(target.amountMinor > current.amountMinor)) return { allowed: false, reason: "not_upgrade" };
+  if (!["monthly","yearly"].includes(current.interval) || current.interval !== target.interval)
+    return { allowed: false, reason: "interval_mismatch" };
+  if (!Number.isSafeInteger(current.amountMinor) || !Number.isSafeInteger(target.amountMinor) ||
+      current.amountMinor <= 0 || !(target.amountMinor > current.amountMinor))
+    return { allowed: false, reason: "not_upgrade" };
   const renewalAt = current.paidThrough;
-  if (!renewalAt || !Number.isFinite(renewalAt.getTime())) return { allowed: false, reason: "no_paid_period" };
+  if (!Number.isFinite(now.getTime()) || !renewalAt || !Number.isFinite(renewalAt.getTime())) return { allowed: false, reason: "no_paid_period" };
   const opensAt = new Date(renewalAt.getTime() - IRON_UPGRADE_WINDOW_DAYS * DAY);
   if (now.getTime() < opensAt.getTime()) return { allowed: false, reason: "window_not_open", opensAt, renewalAt };
   if (now.getTime() >= renewalAt.getTime()) return { allowed: false, reason: "period_ended", opensAt, renewalAt };

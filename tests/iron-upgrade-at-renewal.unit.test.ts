@@ -23,6 +23,10 @@ describe("upgrade window", () => {
       .toMatchObject({ allowed: false, reason: "interval_mismatch" });
     expect(ironUpgradeAtRenewal({ ...start, paidThrough: null }, growth, now))
       .toMatchObject({ allowed: false, reason: "no_paid_period" });
+    const paidThrough=new Date(now.getTime()+3*DAY);
+    expect(ironUpgradeAtRenewal({...start,paidThrough},growth,new Date(NaN)).allowed).toBe(false);
+    expect(ironUpgradeAtRenewal({...start,paidThrough},{...growth,amountMinor:Infinity},now).allowed).toBe(false);
+    expect(ironUpgradeAtRenewal({...start,paidThrough,interval:"invalid"},{...growth,interval:"invalid"},now).allowed).toBe(false);
   });
 });
 

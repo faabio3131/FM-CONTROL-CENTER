@@ -119,7 +119,7 @@ export class CaktoIronProductBilling {
     if(!proof)return "ignored";
     event=proof.event;
     const verifiedFingerprint=createHash("sha256").update(fingerprint+":"+proof.evidence).digest("hex");
-    return db.transaction(async (tx) => {
+    const outcome = await db.transaction(async (tx) => {
       // Anchor is the FIRST, pre-authorized checkout invoice ID from Cakto's sck.
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${event.subscriptionRef}, 0))`);
       const [subscription] = await tx.select().from(billingSubscriptions).where(and(
@@ -141,15 +141,22 @@ export class CaktoIronProductBilling {
       const isRefund = event.type === "payment_refunded";
       const isLate = event.type === "payment_overdue";
       const isCancel = event.type === "subscription_cancelled";
-      if (isPayment && subscription.status === "cancelled") {
-        // A superseded plan must not charge again. If Cakto still did, keep the
-        // license untouched and surface it for a manual refund review.
-        if (subscription.providerCancelStatus)
-          await tx.update(billingSubscriptions).set({ providerCancelStatus: "review",
-            providerCancelError: "cakto.charged_after_upgrade" })
-            .where(and(eq(billingSubscriptions.tenantId, this.tenantId), eq(billingSubscriptions.id, subscription.id)));
-        return "ignored" as const;
-      }
+      // A processed receipt is a replay only for the exact immutable binding.
+      // A reused provider ID from another invoice must not disappear as duplicate.
+      const eventId = "cakto:" + event.type + ":" + paymentRef;
+      const existingReceipt = async () => {
+        const [existing] = await tx.select().from(billingGatewayEvents).where(and(
+          eq(billingGatewayEvents.tenantId,this.tenantId),
+          eq(billingGatewayEvents.gatewayAccountId,binding.gateway.id),
+          eq(billingGatewayEvents.externalEventId,eventId),
+        )).limit(1);
+        if (!existing) return false;
+        if (existing.status!=="processed"||existing.eventType!==event.type||
+            existing.externalPaymentId!==paymentRef||existing.externalReference!==event.subscriptionRef)
+          throw new Error("cakto.readback_binding_invalid");
+        return true;
+      };
+      if (await existingReceipt()) return "duplicate" as const;
       if(isPayment){
         const priorReversal=await tx.select({id:billingGatewayEvents.id}).from(billingGatewayEvents).where(and(
           eq(billingGatewayEvents.tenantId,this.tenantId),eq(billingGatewayEvents.gatewayAccountId,binding.gateway.id),
@@ -157,8 +164,19 @@ export class CaktoIronProductBilling {
           eq(billingGatewayEvents.externalReference,event.subscriptionRef))).limit(1);
         if(priorReversal.length)return "ignored" as const;
       }
+      if (isPayment && (subscription.status === "cancelled" || proof.requiresFinancialReview)) {
+        // Commit the existing superseded-plan review marker if applicable. Do not
+        // write a processed settlement receipt or create paid coverage. The
+        // durable inbox will retain the independently verified paid observation.
+        if (subscription.providerCancelStatus)
+          await tx.update(billingSubscriptions).set({ providerCancelStatus: "review",
+            providerCancelError: "cakto.charged_after_upgrade" })
+            .where(and(eq(billingSubscriptions.tenantId,this.tenantId),
+              eq(billingSubscriptions.productId,this.productId),eq(billingSubscriptions.id,subscription.id)));
+        return "paid_cancelled_review" as const;
+      }
       if (isPayment && sourceEvent === "purchase_approved" && !(anchor.status === "pending" && subscription.status === "pending"))
-        return "duplicate" as const;
+        throw new Error("cakto.readback_payment_conflict");
       if (isPayment && (sourceEvent === "subscription_renewed" || sourceEvent === "subscription_late_recovered")) {
         // A reversed initial invoice remains historical proof of an actual first cycle,
         // but a refund-before-payment must never manufacture that proof.
@@ -177,13 +195,16 @@ export class CaktoIronProductBilling {
       // The gateway event is immutable and scoped to FM-owned account, no raw payload or PII.
       const [receipt] = await tx.insert(billingGatewayEvents).values({
         tenantId: this.tenantId, gatewayAccountId: binding.gateway.id,
-        externalEventId: "cakto:" + event.type + ":" + paymentRef,
+        externalEventId: eventId,
         status: "processed", eventType: event.type, externalPaymentId: paymentRef,
         externalReference: event.subscriptionRef,
         payloadFingerprint: verifiedFingerprint,
         processedAt: new Date(),
       }).onConflictDoNothing().returning({ id: billingGatewayEvents.id });
-      if (!receipt) return "duplicate" as const;
+      if (!receipt) {
+        if (await existingReceipt()) return "duplicate" as const;
+        throw new Error("cakto.readback_payment_conflict");
+      }
 
       if (isPayment) {
         let base = subscription.paidThrough && subscription.paidThrough > event.occurredAt
@@ -376,5 +397,7 @@ export class CaktoIronProductBilling {
       }
       return "ignored" as const;
     });
+    if (outcome === "paid_cancelled_review") throw new Error("cakto.readback_paid_cancelled_review");
+    return outcome;
   }
 }
