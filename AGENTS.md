@@ -395,3 +395,5 @@ O verificador CLI de Start→Growth aceita somente cobrança integral na janela 
 - 10/12/2026 — FINAL-L1-01 05 (R019/R024/R016): liquidação canônica sob lock invoice/payment, estados terminais protegidos, replay preserva intent/revisão Vende; Cakto READ resolve oferta histórica por evidência autenticada, paid+canceled retido para revisão financeira (sem ativação), recibo deduplicado por binding, janela #317 fail-closed e inbox com fence de lease. Regressões em CI, não declarar homologação real. CURRENT #243.
 
 - 10/12/2026 — P/Q FINAL-L1-01: migration 0030 fecha referências compartilhadas invoice/payment/gateway, command/product, emissão IRON e outbox Vende. Preservar catálogos distintos (preparação por produto e mapeamento canônico). PostgreSQL valida negativas/positivas; CI do novo HEAD obrigatória. Sem deploy/merge antecipado.
+
+- 10/12/2026 — 0030: CI 48645638668 confirmou a rejeição PostgreSQL do fixture C04 com gateway incompatível; regressão passa a exigir SQLSTATE 23503 da FK, ausência de mutação e negativa real para pagamento ausente. Sem enfraquecer constraint ou preflight; reteste integral.
