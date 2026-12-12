@@ -3,6 +3,10 @@ import { expect, it, vi } from "vitest";
 import { POST } from "@/app/api/internal/iron/commerce/plan-change/route";
 import { IronCommerceProvisioning } from "@/application/billing/iron-commerce-provisioning";
 import { quoteIronPlanChange } from "@/application/billing/iron-plan-change-quote";
+import { assertIronDifferenceSandboxScope } from "@/config/iron-difference-sandbox";
+import { processDueIronPlanChange } from "@/application/billing/iron-plan-change-worker";
+import type { Pool } from "pg";
+import type { IronPlanChangePorts } from "@/application/billing/iron-plan-change";
 
 it("refuses a downgrade before quoting or persisting it", async () => {
   const token = randomUUID() + randomUUID();
@@ -27,6 +31,9 @@ it("refuses a downgrade before quoting or persisting it", async () => {
     expect((await send()).status).toBe(409);
     expect(stub).not.toHaveBeenCalled();
     vi.stubEnv("DATABASE_URL", "postgresql://localhost/fmcc");
+    expect((await send()).status).toBe(409);
+    expect(stub).not.toHaveBeenCalled();
+    vi.stubEnv("DATABASE_URL", "postgresql://localhost/fmcc_billing_ci");
     stub.mockResolvedValue({changeQuote:down} as Awaited<ReturnType<IronCommerceProvisioning["current"]>>);
     const preview = await send();
     expect(preview.status).toBe(409);
@@ -37,4 +44,27 @@ it("refuses a downgrade before quoting or persisting it", async () => {
     expect(upgrade.status).toBe(200);
     expect((await upgrade.json()).amountDueNowMinor).toBe(15000);
   } finally { stub.mockRestore(); vi.unstubAllEnvs(); }
+});
+
+it("historical mutation requires explicit mode, disposable database and exact tenant/product scope",async()=>{
+  const scope={tenantId:"fixture-tenant",productId:"fixture-product"};
+  const env={NODE_ENV:"test",DATABASE_URL:"postgresql://localhost/fmcc_billing_ci",
+    FMCC_IRON_DIFFERENCE_CHANGE_SANDBOX:"true",FMCC_IRON_PLAN_CHANGE_MODE:"sandbox",
+    FMCC_IRON_BILLING_TENANT_ID:scope.tenantId,FMCC_IRON_PRODUCT_ID:scope.productId};
+  expect(()=>assertIronDifferenceSandboxScope(scope,env)).not.toThrow();
+  for(const change of [{NODE_ENV:"production"},{DATABASE_URL:"postgresql://localhost/fmcc"},
+    {DATABASE_URL:"postgresql://remote.example/fmcc_billing_ci"},{FMCC_IRON_PLAN_CHANGE_MODE:"live"},
+    {FMCC_IRON_DIFFERENCE_CHANGE_SANDBOX:"false"},{FMCC_IRON_BILLING_TENANT_ID:"foreign"},
+    {FMCC_IRON_PRODUCT_ID:"foreign"}])expect(()=>assertIronDifferenceSandboxScope(scope,{...env,...change})).toThrow("iron.change_sandbox_configuration");
+  const query=vi.fn();
+  const db={query,options:{connectionString:env.DATABASE_URL}} as unknown as Pool;
+  try{
+    for(const [name,value] of Object.entries(env))vi.stubEnv(name,value);
+    vi.stubEnv("FMCC_IRON_PLAN_CHANGE_MODE","live");
+    await expect(processDueIronPlanChange(db,scope,{} as IronPlanChangePorts)).rejects.toThrow("iron.change_sandbox_configuration");
+    expect(query).not.toHaveBeenCalled();
+    vi.stubEnv("FMCC_IRON_PLAN_CHANGE_MODE","sandbox");
+    await expect(processDueIronPlanChange({...db,options:{connectionString:"postgresql://localhost/fmcc"}} as Pool,scope,{} as IronPlanChangePorts)).rejects.toThrow("iron.change_sandbox_configuration");
+    expect(query).not.toHaveBeenCalled();
+  }finally{vi.unstubAllEnvs();}
 });
