@@ -161,6 +161,7 @@ run_case() {
   export TEST_TRACE="$TEST_CASE_ROOT/trace" TEST_STAGE="$TEST_CASE_ROOT/stage" TEST_OLD
   export TEST_DB="$TEST_CASE_ROOT/synthetic-db"
   export TEST_TARGET="$TEST_NEW" TEST_DEPLOY_SCRIPT="$SCRIPT_DIR/deploy-app"
+  export TEST_NEW
   case "$TEST_CASE" in no_migration_success|no_migration_failure) TEST_TARGET="$TEST_NO_MIGRATION" ;; esac
   mkdir -p "$CMD_DIR" "$CMD_BKDIR"
   : >"$TEST_TRACE"; printf old >"$TEST_STAGE"
