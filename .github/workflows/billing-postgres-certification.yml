@@ -25,6 +25,8 @@ on:
       - "src/config/env.ts"
       - "src/application/security/verify-scheduled-worker-bearer.ts"
       - "tests/iron-financial-worker-secret.test.ts"
+      - "tests/iron-owner-plan-request.test.ts"
+      - "scripts/test-iron-expiry-simulator.mjs"
       - "tests/iron-upgrade-at-renewal.unit.test.ts"
       - "tests/iron-commerce-provisioning.test.ts"
       - "tests/iron-entitlement-outbox-worker.test.ts"
@@ -144,5 +146,12 @@ jobs:
           FMCC_IRON_CREDITS_DB_CERTIFICATION: "YES"
           BETTER_AUTH_SECRET: "ci-ephemeral-iron-credit-pg-secret-20261110"
         run: npx vitest run tests/iron-ai-credit-live-postgres.test.ts
+      - name: Historical IRON sandbox isolation and full PostgreSQL owner-request regression
+        env:
+          FMCC_IRON_LEGACY_PG_TEST: "YES"
+          BETTER_AUTH_SECRET: "ci-ephemeral-iron-legacy-sandbox-20261212"
+        run: |
+          node --test scripts/test-iron-expiry-simulator.mjs
+          npx vitest run tests/iron-owner-plan-request.test.ts tests/iron-plan-change-upgrade-only.test.ts
       - name: TypeScript
         run: npm run typecheck
