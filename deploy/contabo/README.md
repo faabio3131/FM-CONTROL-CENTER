@@ -14,7 +14,7 @@ workflow manual do GitHub que entra por uma chave exclusiva, e essa chave só co
    - recusa SHA que não esteja na `main`;
    - **migrações novas aditivas** (`drizzle/*.sql` novos, sem DROP/TRUNCATE/DELETE FROM/RENAME/troca de tipo e sem alterar migração antiga) são aplicadas na subida do app (`RUN_MIGRATIONS_ON_STARTUP=true` só durante o deploy), depois de um **dump verificado** (`pg_restore --list` + sha256);
    - migração **destrutiva** ou **alteração de migração existente** é RECUSADA (exit 5): exige aprovação e execução manual;
-   - se a subida ou o healthcheck falhar depois da tentativa de iniciar a nova versão, **para o app, restaura o banco** do dump verificado e volta à imagem anterior; se a parada ou a restauração falhar, bloqueia a recuperação automática e exige intervenção;
+   - se a subida com migration for tentada e falhar, **preserva o banco atual**, tenta parar o app, registra recuperação obrigatória e não restaura dump nem volta automaticamente à imagem anterior. Se a parada falhar, registra incerteza e exige intervenção imediata. Falhas sem tentativa de migration conservam o rollback de imagem;
    - faz o **backup do banco** antes;
    - constrói a imagem, sobe e espera o healthcheck;
    - falha de build antes da tentativa de subida não restaura o banco; a volta à versão anterior (`fmcc:prev`) e as falhas de recuperação ficam registradas em `/opt/fm/deploy.log`.
@@ -32,42 +32,42 @@ workflow manual do GitHub que entra por uma chave exclusiva, e essa chave só co
 - Revisor obrigatório em ambiente só existe para repositórios públicos ou em planos pagos; em repositório privado no plano gratuito, a trava passa a ser o disparo manual.
 - Nenhum segredo fica neste repositório. O `.env` do servidor nunca é lido pelo workflow.
 
-## Correção do rollback de migrations — candidata interna
+## INFRA-01 — recuperação de migration sem perda silenciosa de escritas
 
-O defeito registrado após a publicação da PR #206 estava na captura
-`out="$(predeploy_dump)"`: o Bash executava a função em um subshell e descartava
-a atribuição de `DUMP_FILE`. O dump era criado, mas a restauração posterior
-recebia um caminho vazio. Aquela publicação não tinha migrations e não usou
-esse caminho de rollback.
+A auditoria independente de 12/12/2026 identificou que a restauração automática
+do dump pré-migration podia apagar pagamentos, webhooks, créditos, outbox e
+outras escritas posteriores ao snapshot, porque o escritor permanecia ativo
+durante o build e a subida. A correção anterior da captura de DUMP_FILE é
+preservada: o dump continua verificado, mas deixa de ser restaurado
+automaticamente pelo deploy.
 
-A função agora roda no mesmo shell da publicação, com a saída enviada ao log.
-Cada etapa do dump verifica seu próprio resultado, inclusive um `pg_restore
---list` que produza saída parcial e termine com erro. A variável só recebe o
-caminho depois de verificar arquivo e checksum. Falha de backup interrompe a
-execução antes do checkout/build da nova versão.
+Antes de alterar checkout/configuração de uma publicação com migration, o
+script cria o marcador privado `MIGRATION_RECOVERY_REQUIRED` no diretório da
+aplicação, com SHA anterior, candidata, referência do dump e flag anterior.
+Qualquer publicação subsequente, inclusive do mesmo SHA, recusa enquanto esse
+marcador existir. Após tentativa de subida com migration, falha de startup ou
+healthcheck mantém o banco, o marcador e a imagem/checkout candidatos; tenta
+parar o app e registra explicitamente quando não consegue confirmar a parada.
+A configuração persistida de migration no start fica desativada (a flag
+original está no marcador); isso não altera um contêiner que ainda esteja ativo.
 
-A recuperação só restaura o banco quando houve tentativa de subir o app novo.
-Ela exige confirmação de parada antes de executar a restauração. Backup ausente,
-checksum inválido ou falha de restore impede subir a imagem anterior sobre um
-banco cuja integridade não foi estabelecida. A subida de recuperação usa
-`RUN_MIGRATIONS_ON_STARTUP=false`; o valor anterior é recolocado no `.env` após
-a tentativa, inclusive se originalmente era `true`. Isso evita uma segunda
-execução de migrations durante a recuperação sem alterar a configuração
-persistida ao final. Durante esse override de recuperação, um finalizador de
-saída também restaura a flag se o checkout ou o retag da imagem anterior falhar.
-Ele preserva o código de erro, registra a interrupção e não reinicia o app.
-Falha ao gravar a configuração é registrada e mantém o retorno de erro.
+A recuperação exige revisão autorizada do estado efetivo do banco e das
+migrations, inventário das escritas posteriores ao snapshot, reconciliação de
+eventos externos, backup atualizado e estratégia compatível de recuperação.
+Não apagar o marcador simplesmente para repetir o deploy. Não executar
+restore, migration operacional ou rollback de imagem após migration sem
+autorização específica e evidência de preservação de dados. O marcador só é
+removido automaticamente após publicação saudável registrada ou rollback
+saudável anterior à tentativa de subida. Interrupções inesperadas deixam o
+marcador bloqueando novas publicações.
 
-### Evidência interna
+### Evidência interna requerida
 
-`test-deploy-rollback.sh` executa a função real `deploy_main` com repositórios Git
-locais descartáveis e comandos Docker, backup e lock sintéticos. Os 16 cenários
-cobrem restauração do dump correto, flag original ligada, backup ausente ou
-corrompido, falhas de parada/restore/build/dump/listagem, sucesso com e sem
-migrations, falhas de checkout/retag durante a recuperação e bloqueio por falha
-no backup anterior. O teste verifica também os
-SHAs, a quantidade de subidas da versão candidata e a ausência de restore antes
-de qualquer tentativa de subida. Não acessa servidor, daemon Docker ou banco real.
+`test-deploy-rollback.sh` usa Git local descartável e stubs Docker/backup/lock,
+incluindo modelo sintético de escritas antes/depois do dump e após startup,
+falha de subida/healthcheck, parada incerta, backup ausente/corrompido,
+bloqueio de reexecução, flag original ativa e rollback pré-start. Não usa
+servidor, daemon Docker, rede de produção ou banco real.
 
 ```bash
 bash -n deploy/contabo/deploy-app
@@ -76,19 +76,16 @@ bash deploy/contabo/test-deploy-app.sh
 bash deploy/contabo/test-deploy-rollback.sh
 ```
 
-O workflow `Contabo Deploy Safety CI` inclui os três testes e ShellCheck nos
-entrypoints. Um teste de comandos sintéticos demonstra a sequência e os bloqueios
-do script; não certifica a restauração de um banco produtivo.
+O workflow Contabo Deploy Safety CI valida os scripts, ShellCheck e a trava
+manual de publicação. A execução sintética não certifica DR físico.
 
 ### Limite operacional
 
-Esta correção não publica nem instala o script. O executável usado pelo SSH é
-`/opt/fm/bin/deploy-app`, instalado separadamente de `/opt/fm/command/src` e de
-propriedade de `root`. Merge ou checkout do repositório sozinho não atualiza esse
-arquivo. Uma futura publicação que inclua migrations depende da instalação
-autorizada do artefato revisado e da conferência de sua versão no host.
-
-Em 01/12/2026, a inspeção do ambiente production-contabo confirmou ausência de revisor obrigatório. O workflow volta ao disparo exclusivamente manual, conforme o procedimento acima, com confirmação explícita e SHA obrigatório. O ambiente, a chave restrita, o gate SSH e as configurações remotas permanecem preservados. O disparo manual não equivale a um segundo revisor independente. Não há promessa de ausência
-de perda de escritas feitas depois do dump: o restore continua sendo a reposição
-do backup anterior. Janela de manutenção, interrupção de escritores, backup e
-restauração reais exigem avaliação e autorização operacional próprias.
+A correção não instala nem publica scripts. O executável SSH real é
+`/opt/fm/bin/deploy-app`, instalado separadamente do checkout. Antes de
+qualquer publicação com migrations, conferir a versão instalada e realizar
+instalação autorizada do artefato revisado. Merge não aciona o workflow manual
+de deploy. Em 01/12/2026, a inspeção registrou ausência de revisor obrigatório
+no ambiente production-contabo; a confirmação manual e SHA obrigatório são
+mantidos. A presença e eficácia de backup/DR, fencing de todos os escritores e
+configuração física do host continuam exigindo evidência própria.
