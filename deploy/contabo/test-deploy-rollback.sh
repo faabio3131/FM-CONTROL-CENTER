@@ -174,7 +174,8 @@ run_case() {
   [[ "$status" == "$expected" ]] || fail "expected exit $expected, got $status"
   expect_count lock 1; expect_count backup_initial 1
   [[ "$(sed -n 's/^RUN_MIGRATIONS_ON_STARTUP=//p' "$CMD_DIR/.env")" == "$final_flag" ]] || fail "incorrect persistent migration flag"
-  expect_count reset_schema 0; expect_count 'restore
+  expect_count reset_schema 0; expect_count 'restore$' 0
+  grep -Fxq before-dump "$TEST_DB" || fail "original data lost"
   if [[ "$expected" == 0 ]]; then
     [[ "$(cat "$CMD_DIR/DEPLOYED_SHA")" == "$TEST_TARGET" ]] || fail "success did not record exact deployed SHA"
   else
