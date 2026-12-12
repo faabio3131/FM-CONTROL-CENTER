@@ -177,8 +177,10 @@ export class AsaasCheckoutClient {
       const savedCpfCnpj = saved.cpfCnpj?.replace(/\D/g, "");
       if (savedCpfCnpj && savedCpfCnpj !== input.cpfCnpj)
         throw new AsaasCheckoutTransportError("billing.customer_identity_mismatch");
-      if (saved.externalReference === input.reference || savedCpfCnpj === input.cpfCnpj)
-        return { customerId: saved.id, source: "saved" };
+      // CPF/CNPJ identifies a payer, not ownership of a local tenant/customer binding.
+      if (saved.externalReference !== input.reference)
+        throw new AsaasCheckoutTransportError("billing.customer_reference_mismatch");
+      return { customerId: saved.id, source: "saved" };
     }
 
     const matches = await this.findCustomers(input.reference);
@@ -195,7 +197,7 @@ export class AsaasCheckoutClient {
     if (documentMatches.length > 1)
       throw new AsaasCheckoutTransportError("billing.customer_duplicate_requires_review");
     if (documentMatches.length === 1)
-      return { customerId: documentMatches[0].id, source: "document" };
+      throw new AsaasCheckoutTransportError("billing.customer_document_requires_review");
 
     const customerId = await this.createCustomer(input);
     return { customerId, source: "created" };

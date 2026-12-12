@@ -21,7 +21,7 @@ import type {PlanProjectionConfig} from "./assistant-plan-outbox-dispatcher";
 import {ASSISTANT_COMMERCIAL_TRANSITION_PATH,signAssistantCommercialTransition} from "./assistant-commercial-lifecycle-signer";
 import {VendeCommercialDeliveryDenied,hasFreshVendeApproval,requireVendeCommercialDelivery,
   readVendeCommercialSnapshot,postVendeCommercialSigned,type VendeRemoteCommercialStatus} from "./vende-c06-delivery";
-import {recordVendeCompensationRisk} from "./vende-compensation-risk";
+import {recordVendeCompensationRisk,quarantineVendeDispatchFailure} from "./vende-compensation-risk";
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Command=typeof vendeLifecycleCommands.$inferSelect;
@@ -196,6 +196,7 @@ export async function dispatchVendeRenewalOnce(
       .where(eq(vendeLifecycleCommands.id,commandId)).returning();
     return claimed;
   });
+  let observed:VendeRemoteCommercialStatus|null=null;
   try{
     const remote=await readVendeCommercialSnapshot(base,row,config,http,now);
     const t=row.deliveryTarget!;
@@ -203,7 +204,7 @@ export async function dispatchVendeRenewalOnce(
        !["active","trial"].includes(remote.license_status)||
        remote.plan_code!==t.planCode||remote.plan_revision!==t.planRevision||
        remote.valid_until!==t.previousValidUntil)
-      return finish(commandId,"processing",null);
+      return await finish(commandId,"processing",null);
     const fenced=await db.transaction(async tx=>{
       const [claimed]=await tx.select().from(vendeLifecycleCommands).where(and(
         eq(vendeLifecycleCommands.id,row.id),eq(vendeLifecycleCommands.tenantId,row.tenantId),
@@ -217,7 +218,7 @@ export async function dispatchVendeRenewalOnce(
     });
     const mutationAt=new Date();
     if(!fenced||!hasFreshVendeApproval(row.approvedAt,mutationAt))
-      return finish(commandId,"processing",null);
+      return await finish(commandId,"processing",null);
     const envelope=signAssistantCommercialTransition(config,{
       tenantId:row.externalTenantId,actorId:row.actorId,operationId:row.operationId,
       approvedAt:row.approvedAt!,action:"RENEW_VERIFIED",
@@ -229,9 +230,10 @@ export async function dispatchVendeRenewalOnce(
       verifiedPaymentRef:t.paymentRef,
     },mutationAt);
     const response=await postVendeCommercialSigned(base,ASSISTANT_COMMERCIAL_TRANSITION_PATH,envelope,http);
-    if(!response.ok)return finish(commandId,"processing",null);
-    return finish(commandId,"processing",await readVendeCommercialSnapshot(base,row,config,http,new Date()));
-  }catch{return finish(commandId,"processing",null);}
+    if(!response.ok)return await finish(commandId,"processing",null);
+    observed=await readVendeCommercialSnapshot(base,row,config,http,new Date());
+    return await finish(commandId,"processing",observed);
+  }catch{return await quarantineVendeDispatchFailure(commandId,row.tenantId,"RENEW_VERIFIED",observed);}
 }
 
 /** A never-repeated mutation; signed status queries may finish UNKNOWN after
