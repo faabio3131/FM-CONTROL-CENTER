@@ -161,6 +161,12 @@ describe("IRON upgrade at renewal (disposable PostgreSQL)", () => {
     expect(sent[1]).toMatchObject({ action: "subscription.status.sync", expectedSubscriptionId: growthSub,
       entitlementStatus: "ACTIVE", paidThrough: growth.paid_through.toISOString() });
 
+    // A second persisted, verified observation of the original payment must
+    // not multiply the anchor. The other two paid cycles are still distinct.
+    await pool.query(`INSERT INTO fmcc_billing_gateway_event
+      (tenant_id,gateway_account_id,external_event_id,status,event_type,external_payment_id,external_reference,payload_fingerprint,processed_at)
+      VALUES($1,$2,$3,'processed','payment_confirmed',$4,$5,'ci-repeat-observation',now())`,
+      [tenant, ids.gateway, "cakto:ci-repeat:"+startOrder, startOrder, ids.startInvoice]);
     // Provider recurrence of the replaced plan is stopped exactly once, through its own signed order.
     const calls: unknown[] = [];
     const worker = new IronSupersededCancelWorker(pool, cfg(), () => ({ cancelRecurringByAnchor: async (input) => {

@@ -41,3 +41,5 @@ Oferta histórica é vinculada por ID normalizado do HMAC e READ autenticado (pe
 
 ### 10/12/2026 — integridade compartilhada (0030)
 Vínculo da fatura é autoridade para gateway do pagamento, produto do resultado idempotente, escopo de emissão IRON e produto/assinatura do outbox Vende. FKs compostas, schema e snapshot coerentes; regressão PG com dados descartáveis, negativas e positivas de produtos distintos. A preparação de assinatura já resolve plano por tenant+produto+planCode ativo e usa mapeamentos próprios IRON/Atende; uma FK global para um catálogo IRON seria incorreta. Não alterar nem apagar histórico; registros físicos inconsistentes impedem migration e exigem reconciliação governada. Sem aplicação física.
+
+- Recertificação 11/12/2026 (delta em candidata #242): uma observação adicional do pagamento original não é outra âncora de cancelamento; ambiguidades reais entre pagamentos distintos continuam bloqueadas. O worker de créditos trata tentativas esgotadas sem violar leases ativos ou escopo de tenant/produto. Evidência requerida: regressões PG no novo SHA; não representa homologação Cakto real.

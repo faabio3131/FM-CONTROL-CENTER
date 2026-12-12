@@ -97,7 +97,8 @@ it("enforces a finite retry ceiling before selecting a durable credit outbox row
   const sql = query.mock.calls.map(call => String(call[0]));
   expect(sql.some(statement => statement.includes("attempts<12"))).toBe(true);
   expect(sql.some(statement => statement.includes("attempts>=12") && statement.includes("status='blocked'") &&
-    statement.includes("lease_until<now()"))).toBe(true);
+    statement.includes("q.status IN ('pending','retry')") && statement.includes("q.lease_until<=now()") &&
+    statement.includes("FOR UPDATE OF q SKIP LOCKED"))).toBe(true);
 });
 
 

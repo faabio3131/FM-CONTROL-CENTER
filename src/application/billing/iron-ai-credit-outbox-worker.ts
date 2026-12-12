@@ -29,11 +29,18 @@ export class IronAiCreditOutboxWorker {
 
   private async blockExpiredFinalAttempts(tenant:string,product:string): Promise<boolean> {
     const blocked = await this.pool.query(`
-      UPDATE fmcc_iron_ai_credit_outbox SET status='blocked',
+      WITH exhausted AS (
+        SELECT q.id FROM fmcc_iron_ai_credit_outbox q
+        JOIN fmcc_iron_ai_credit_order o ON o.id=q.order_id
+        WHERE o.tenant_id=$1 AND o.product_id=$2 AND q.attempts>=12
+          AND (q.status IN ('pending','retry')
+            OR (q.status='processing' AND q.lease_until<=now()))
+        ORDER BY q.created_at,q.id LIMIT 100 FOR UPDATE OF q SKIP LOCKED
+      )
+      UPDATE fmcc_iron_ai_credit_outbox q SET status='blocked',
         lease_until=NULL,claim_token=NULL,last_error_code='iron.credits_delivery_attempts_exhausted',
         updated_at=now()
-      WHERE attempts>=12 AND status='processing' AND lease_until<now()
-        AND order_id IN (SELECT id FROM fmcc_iron_ai_credit_order WHERE tenant_id=$1 AND product_id=$2)
+      FROM exhausted WHERE q.id=exhausted.id
     `,[tenant,product]);
     return (blocked.rowCount ?? 0) > 0;
   }

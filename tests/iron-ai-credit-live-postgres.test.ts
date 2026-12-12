@@ -168,6 +168,30 @@ describe("IRON paid AI credits V1 real isolated PostgreSQL, no external Cakto", 
     await expect(recoverBlockedIronAiCredit(context,productId,outboxId)).rejects.toThrow("iron.credits_recovery_not_ready");
     const recovered=await pool.query("SELECT status,attempts FROM fmcc_iron_ai_credit_outbox WHERE id=$1",[outboxId]);
     expect(recovered.rows[0]).toEqual({status:"retry",attempts:0});
+
+    // Synthetic lost acknowledgement at the attempt ceiling: a live owner
+    // must retain its claim; an unclaimed exhausted predecessor must not
+    // permanently prevent the refund revocation from reaching IRON.
+    const grant=(await pool.query<{id:string}>(`UPDATE fmcc_iron_ai_credit_outbox
+      SET status='processing',attempts=12,delivered_at=NULL,claim_token=gen_random_uuid(),
+        lease_until=now()+interval '5 minutes',created_at=now()-interval '10 minutes'
+      WHERE order_id=$1 AND event_type='GRANT' RETURNING id`,[orderId])).rows[0].id;
+    const callsBefore=sent.length;
+    expect(await worker.processOne()).toBe("idle");
+    expect(sent).toHaveLength(callsBefore);
+    expect((await pool.query("SELECT status FROM fmcc_iron_ai_credit_outbox WHERE id=$1",[grant])).rows[0].status).toBe("processing");
+    await pool.query(`UPDATE fmcc_iron_ai_credit_outbox
+      SET status='retry',claim_token=NULL,lease_until=NULL,available_at=now()
+      WHERE id=$1`,[grant]);
+    expect(await foreignWorker.processOne()).toBe("idle");
+    expect(await worker.processOne()).toBe("blocked");
+    expect(sent).toHaveLength(callsBefore);
+    expect((await pool.query("SELECT status,claim_token,lease_until,last_error_code FROM fmcc_iron_ai_credit_outbox WHERE id=$1",[grant])).rows[0])
+      .toEqual({status:"blocked",claim_token:null,lease_until:null,last_error_code:"iron.credits_delivery_attempts_exhausted"});
+    expect(await worker.processOne()).toBe("delivered");
+    expect(sent).toHaveLength(callsBefore+1);
+    expect(sent[callsBefore]).toMatchObject({url:workerEnv.FMCC_IRON_CONTROL_PLANE_URL+"/ai/credits/revoke",body:{tenantId:gym,sourceInvoiceId:orderId}});
+    expect(await worker.processOne()).toBe("idle");
     const foreign=await pool.query<{n:number}>(
       "SELECT count(*)::int n FROM fmcc_iron_ai_credit_order WHERE gym_id=$1 AND tenant_id<>$2",
       [gym,tenant]);
