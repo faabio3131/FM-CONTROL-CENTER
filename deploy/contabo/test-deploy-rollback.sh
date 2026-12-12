@@ -52,6 +52,8 @@ case "$1" in
         event dump
         [[ "$TEST_CASE" != dump_failure ]] || exit 92
         printf 'synthetic-predeploy-dump-%s\n' "$TEST_CASE"
+        # Model a provider payment committed after the snapshot.
+        printf 'payment-after-dump:%s\n' "$TEST_CASE" >>"$TEST_DB"
         ;;
       pg_restore)
         if [[ "${2:-}" == --list ]]; then
@@ -62,19 +64,23 @@ case "$1" in
           [[ "$TEST_CASE" != list_failure ]] || exit 93
         else
           event restore
+          # A destructive restore would discard all post-dump writes.
+          printf 'before-dump\n' >"$TEST_DB"
           content="$(cat)"
           [[ "$content" == "synthetic-predeploy-dump-$TEST_CASE" ]] || exit 94
           event "restore_payload=$content"
           [[ "$TEST_CASE" != restore_failure ]] || exit 95
         fi
         ;;
-      psql) event reset_schema ;;
+      psql) event reset_schema; : >"$TEST_DB" ;;
       *) exit 96 ;;
     esac
     ;;
   build)
     event build
-    [[ "$TEST_CASE" != build_failure ]] || exit 97
+    case "$TEST_CASE" in
+      build_failure|rollback_checkout_failure|rollback_tag_failure) exit 97 ;;
+    esac
     ;;
   up)
     flag="$(sed -n 's/^RUN_MIGRATIONS_ON_STARTUP=//p' "$CMD_DIR/.env")"
@@ -86,7 +92,13 @@ case "$1" in
       event "up_new:flag=$flag"
       [[ "$(git -C "$CMD_DIR/src" rev-parse HEAD)" == "$TEST_TARGET" ]] || exit 99
       printf new >"$TEST_STAGE"
-      if [[ "$TEST_CASE" == missing_backup ]]; then
+      if [[ "$TEST_TARGET" == "$TEST_NEW" ]]; then
+        [[ -f "$CMD_DIR/MIGRATION_RECOVERY_REQUIRED" ]] || exit 104
+        printf 'write-after-start:%s\n' "$TEST_CASE" >>"$TEST_DB"
+      fi
+      if [[ "$TEST_CASE" == up_failure ]]; then
+        exit 105
+      elif [[ "$TEST_CASE" == missing_backup ]]; then
         rm -f "$CMD_BKDIR"/*.dump "$CMD_BKDIR"/*.sha256
       elif [[ "$TEST_CASE" == corrupt_backup ]]; then
         for dump in "$CMD_BKDIR"/*.dump; do printf corrupt >"$dump"; done
@@ -144,13 +156,16 @@ expect_count() { [[ "$(count_event "$1")" == "$2" ]] || fail "expected $2 event(
 
 run_case() {
   export TEST_CASE="$1" TEST_CASE_ROOT="$TEST_ROOT/$1"
-  local expected="$2" prior_flag="${3:-false}" status
+  local expected="$2" prior_flag="${3:-false}" final_flag="${4:-${3:-false}}" status
   export CMD_DIR="$TEST_CASE_ROOT/app" CMD_LOG="$TEST_CASE_ROOT/deploy.log" CMD_BKDIR="$TEST_CASE_ROOT/backups"
   export TEST_TRACE="$TEST_CASE_ROOT/trace" TEST_STAGE="$TEST_CASE_ROOT/stage" TEST_OLD
+  export TEST_DB="$TEST_CASE_ROOT/synthetic-db"
   export TEST_TARGET="$TEST_NEW" TEST_DEPLOY_SCRIPT="$SCRIPT_DIR/deploy-app"
-  [[ "$TEST_CASE" != no_migration_success ]] || TEST_TARGET="$TEST_NO_MIGRATION"
+  export TEST_NEW
+  case "$TEST_CASE" in no_migration_success|no_migration_failure) TEST_TARGET="$TEST_NO_MIGRATION" ;; esac
   mkdir -p "$CMD_DIR" "$CMD_BKDIR"
   : >"$TEST_TRACE"; printf old >"$TEST_STAGE"
+  printf 'before-dump\n' >"$TEST_DB"
   git clone --quiet --no-hardlinks "$TEST_ROOT/origin" "$CMD_DIR/src"
   git -C "$CMD_DIR/src" checkout --quiet --detach "$TEST_OLD"
   printf 'services: {app: {}, db: {}}\n' >"$CMD_DIR/docker-compose.yml"
@@ -159,7 +174,9 @@ run_case() {
   if env PATH="$TEST_ROOT/bin:$PATH" bash "$TEST_ROOT/driver.sh" >"$TEST_CASE_ROOT/output" 2>&1; then status=0; else status=$?; fi
   [[ "$status" == "$expected" ]] || fail "expected exit $expected, got $status"
   expect_count lock 1; expect_count backup_initial 1
-  [[ "$(sed -n 's/^RUN_MIGRATIONS_ON_STARTUP=//p' "$CMD_DIR/.env")" == "$prior_flag" ]] || fail "persistent migration flag changed"
+  [[ "$(sed -n 's/^RUN_MIGRATIONS_ON_STARTUP=//p' "$CMD_DIR/.env")" == "$final_flag" ]] || fail "incorrect persistent migration flag"
+  expect_count reset_schema 0; expect_count 'restore$' 0
+  grep -Fxq before-dump "$TEST_DB" || fail "original data lost"
   if [[ "$expected" == 0 ]]; then
     [[ "$(cat "$CMD_DIR/DEPLOYED_SHA")" == "$TEST_TARGET" ]] || fail "success did not record exact deployed SHA"
   else
@@ -167,61 +184,85 @@ run_case() {
   fi
 }
 
-run_case migration_failure 1
-expect_count dump 1; expect_count list 1; expect_count stop 1; expect_count reset_schema 1; expect_count restore$ 1
-expect_count up_new:flag=true 1; expect_count up_old:flag=false 1
-expect_count restore_payload=synthetic-predeploy-dump-migration_failure 1
-[[ "$(git -C "$CMD_DIR/src" rev-parse HEAD)" == "$TEST_OLD" ]] || fail "checkout did not return to old SHA"
-grep -q 'VOLTA CONCLUIDA:' "$CMD_LOG" || fail "successful restore was not reported"
+expect_recovery_marker() {
+  local marker="$CMD_DIR/MIGRATION_RECOVERY_REQUIRED"
+  [[ -f "$marker" ]] || fail "missing persistent recovery marker"
+  [[ "$(stat -c '%a' "$marker")" == 600 ]] || fail "recovery marker permissions"
+  grep -Fxq "old=$TEST_OLD" "$marker" || fail "incorrect previous SHA in marker"
+  grep -Fxq "candidate=$TEST_NEW" "$marker" || fail "incorrect candidate in marker"
+  grep -q '^dump=.' "$marker" || fail "missing dump reference in marker"
+}
 
-run_case rollback_original_flag 1 true
-expect_count up_new:flag=true 1; expect_count up_old:flag=false 1; expect_count restore$ 1
-
-run_case rollback_checkout_failure 103 true
-expect_count stop 1; expect_count restore$ 1; expect_count rollback_checkout_failure 1; expect_count up_old 0
-[[ "$(cat "$TEST_STAGE")" == stopped ]] || fail "app restarted after failed rollback checkout"
-[[ "$(git -C "$CMD_DIR/src" rev-parse HEAD)" == "$TEST_NEW" ]] || fail "failed checkout changed HEAD"
-grep -q 'recuperacao interrompida; flag de migracao restaurada' "$CMD_LOG" || fail "flag cleanup not reported"
-
-run_case rollback_tag_failure 102 true
-expect_count stop 1; expect_count restore$ 1; expect_count rollback_tag_failure 1; expect_count up_old 0
-[[ "$(cat "$TEST_STAGE")" == stopped ]] || fail "app restarted after failed rollback tag"
-[[ "$(git -C "$CMD_DIR/src" rev-parse HEAD)" == "$TEST_OLD" ]] || fail "checkout did not finish before tag failure"
-grep -q 'recuperacao interrompida; flag de migracao restaurada' "$CMD_LOG" || fail "flag cleanup not reported"
-
-for scenario in missing_backup corrupt_backup; do
-  run_case "$scenario" 1
-  expect_count up_new:flag=true 1; expect_count stop 1; expect_count reset_schema 0; expect_count restore$ 0; expect_count up_old 0
-  [[ "$(cat "$TEST_STAGE")" == stopped ]] || fail "app did not remain stopped"
-  grep -q 'app permanece parado' "$CMD_LOG" || fail "blocked rollback not reported"
+for scenario in migration_failure rollback_original_flag missing_backup corrupt_backup restore_failure up_failure stop_failure; do
+  prior=false; [[ "$scenario" != rollback_original_flag ]] || prior=true
+  run_case "$scenario" 1 "$prior" false
+  expect_count dump 1; expect_count list 1; expect_count stop 1
+  expect_count up_new:flag=true 1; expect_count up_old 0
+  expect_recovery_marker
+  grep -Fxq "previous_migration_flag=$prior" "$CMD_DIR/MIGRATION_RECOVERY_REQUIRED" || fail "original flag not preserved"
+  grep -Fxq "payment-after-dump:$scenario" "$TEST_DB" || fail "post-dump payment lost"
+  grep -Fxq "write-after-start:$scenario" "$TEST_DB" || fail "candidate write lost"
+  [[ "$(git -C "$CMD_DIR/src" rev-parse HEAD)" == "$TEST_NEW" ]] || fail "candidate checkout must be retained"
+  grep -q 'RECOVERY_REQUIRED:' "$CMD_LOG" || fail "missing recovery alert"
+  if [[ "$scenario" == stop_failure ]]; then
+    grep -q 'app nao foi confirmado parado' "$CMD_LOG" || fail "stop uncertainty not reported"
+  else
+    [[ "$(cat "$TEST_STAGE")" == stopped ]] || fail "app restarted after migration failure"
+  fi
+  # Same SHA must not bypass the recovery marker or repeat any provider writes.
+  retry_status=0
+  env PATH="$TEST_ROOT/bin:$PATH" bash "$TEST_ROOT/driver.sh" >>"$TEST_CASE_ROOT/output" 2>&1 || retry_status=$?
+  [[ "$retry_status" == 7 ]] || fail "retry did not fail closed"
+  expect_count lock 2; expect_count backup_initial 1; expect_count up_new:flag=true 1
+  expect_count reset_schema 0; expect_count 'restore$' 0; expect_count up_old 0
+  expect_recovery_marker
 done
 
-run_case restore_failure 1
-expect_count stop 1; expect_count reset_schema 1; expect_count restore$ 1; expect_count up_old 0
-[[ "$(cat "$TEST_STAGE")" == stopped ]] || fail "app restarted after failed restore"
+run_case rollback_checkout_failure 103 true
+expect_count stop 0; expect_count up_new 0; expect_count rollback_checkout_failure 1; expect_count up_old 0
+[[ "$(cat "$TEST_STAGE")" == old ]] || fail "old running app was changed"
+[[ "$(git -C "$CMD_DIR/src" rev-parse HEAD)" == "$TEST_NEW" ]] || fail "failed checkout changed HEAD"
+grep -q 'recuperacao interrompida; flag de migracao restaurada' "$CMD_LOG" || fail "flag cleanup not reported"
+expect_recovery_marker
 
-run_case stop_failure 1
-expect_count stop 1; expect_count reset_schema 0; expect_count restore$ 0; expect_count up_old 0
+run_case rollback_tag_failure 102 true
+expect_count stop 0; expect_count up_new 0; expect_count rollback_tag_failure 1; expect_count up_old 0
+[[ "$(cat "$TEST_STAGE")" == old ]] || fail "old running app was changed"
+[[ "$(git -C "$CMD_DIR/src" rev-parse HEAD)" == "$TEST_OLD" ]] || fail "checkout did not finish before tag failure"
+grep -q 'recuperacao interrompida; flag de migracao restaurada' "$CMD_LOG" || fail "flag cleanup not reported"
+expect_recovery_marker
 
 for scenario in migration_success success_original_flag; do
   prior=false; [[ "$scenario" != success_original_flag ]] || prior=true
   run_case "$scenario" 0 "$prior"
-  expect_count dump 1; expect_count up_new:flag=true 1; expect_count stop 0; expect_count restore$ 0; expect_count up_old 0
+  expect_count dump 1; expect_count up_new:flag=true 1; expect_count stop 0; expect_count up_old 0
+  [[ ! -e "$CMD_DIR/MIGRATION_RECOVERY_REQUIRED" ]] || fail "successful migration left marker"
+  grep -Fxq "payment-after-dump:$scenario" "$TEST_DB" || fail "post-dump payment lost"
 done
 
 run_case no_migration_success 0
-expect_count dump 0; expect_count list 0; expect_count up_new:flag=false 1; expect_count restore$ 0
+expect_count dump 0; expect_count list 0; expect_count up_new:flag=false 1
+[[ ! -e "$CMD_DIR/MIGRATION_RECOVERY_REQUIRED" ]] || fail "unnecessary marker"
+
+run_case no_migration_failure 1
+expect_count dump 0; expect_count up_new:flag=false 1; expect_count up_old:flag=false 1
+[[ ! -e "$CMD_DIR/MIGRATION_RECOVERY_REQUIRED" ]] || fail "unnecessary marker"
+grep -q 'VOLTA CONCLUIDA:' "$CMD_LOG" || fail "normal image rollback regressed"
 
 run_case build_failure 1
-expect_count dump 1; expect_count build 1; expect_count up_new 0; expect_count stop 0; expect_count reset_schema 0; expect_count restore$ 0; expect_count up_old:flag=false 1
+expect_count dump 1; expect_count build 1; expect_count up_new 0; expect_count stop 0; expect_count up_old:flag=false 1
+[[ ! -e "$CMD_DIR/MIGRATION_RECOVERY_REQUIRED" ]] || fail "safe pre-start rollback left marker"
+grep -Fxq 'payment-after-dump:build_failure' "$TEST_DB" || fail "post-dump payment lost"
 
 for scenario in dump_failure list_failure short_dump; do
   run_case "$scenario" 6
-  expect_count dump 1; expect_count build 0; expect_count up_new 0; expect_count reset_schema 0; expect_count restore$ 0
+  expect_count dump 1; expect_count build 0; expect_count up_new 0
   [[ "$(git -C "$CMD_DIR/src" rev-parse HEAD)" == "$TEST_OLD" ]] || fail "backup failure changed checkout"
+  [[ ! -e "$CMD_DIR/MIGRATION_RECOVERY_REQUIRED" ]] || fail "backup failure left marker"
 done
 
 run_case initial_backup_failure 6
-expect_count dump 0; expect_count build 0; expect_count up_new 0; expect_count reset_schema 0; expect_count restore$ 0
+expect_count dump 0; expect_count build 0; expect_count up_new 0
+[[ ! -e "$CMD_DIR/MIGRATION_RECOVERY_REQUIRED" ]] || fail "backup failure left marker"
 
-echo "Contabo deploy rollback: 16 synthetic execution scenarios passed; no server, Docker daemon or real database used."
+echo "Contabo deploy rollback: 18 synthetic scenarios and 7 blocked retries; post-dump data preserved; no server, Docker daemon or real database used."

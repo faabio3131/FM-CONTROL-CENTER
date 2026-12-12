@@ -2,8 +2,8 @@
 # Executa como fmadmin (via sudo, chamado pelo deploy-gate). Uso: deploy-app command <sha40>
 # Garantias: só commit que já está na main; backup do banco antes; migração só se for aditiva
 # (operação destrutiva ou alteração de migração existente é RECUSADA); confere saúde depois;
-# se falhar após iniciar a nova versão, só volta à anterior depois de restaurar o backup
-# verificado; falha de parada/restauração bloqueia a recuperação e exige intervenção.
+# se uma subida com migration for tentada e falhar, preserva o banco e bloqueia
+# novas publicacoes ate recuperacao governada; jamais restaura automaticamente um dump.
 set -euo pipefail
 
 APP="${1:-command}"
@@ -45,17 +45,6 @@ predeploy_dump() {
   echo "OK $out itens=$n"
 }
 
-# Restaura o banco de um dump verificado. O app deve estar parado antes. Uso: restore_db ARQUIVO
-restore_db() {
-  local f="$1"
-  [[ -f "$f" && -f "$f.sha256" ]] || { echo "dump ou sha256 ausente"; return 1; }
-  sha256sum -c "$f.sha256" >/dev/null 2>&1 || { echo "sha256 do dump nao confere"; return 1; }
-  docker compose -f "$COMPOSE" exec -T db psql -U "$DBUSER" -d "$DBNAME" -v ON_ERROR_STOP=1 \
-    -c "DROP SCHEMA IF EXISTS public CASCADE; DROP SCHEMA IF EXISTS drizzle CASCADE; CREATE SCHEMA public;" >/dev/null || return 1
-  docker compose -f "$COMPOSE" exec -T db pg_restore -U "$DBUSER" -d "$DBNAME" --no-owner --exit-on-error < "$f" || return 1
-  echo "restaurado de $f"
-}
-
 # Migrações novas (arquivos .sql adicionados em drizzle/). Imprime a contagem.
 count_new_migrations() {
   git -C "$1" diff --name-only --diff-filter=A "$2" "$3" -- 'drizzle/*.sql' | wc -l
@@ -93,6 +82,12 @@ deploy_main() {
   acquire_deploy_lock || { log "ja existe um deploy em andamento"; exit 3; }
 
   cd "$DIR"
+  RECOVERY_MARKER="$DIR/MIGRATION_RECOVERY_REQUIRED"
+  # A checked-out SHA does not prove an interrupted migration completed.
+  if [[ -e "$RECOVERY_MARKER" || -L "$RECOVERY_MARKER" ]]; then
+    log "RECUSADO: recuperacao de migration pendente em $RECOVERY_MARKER; exige intervencao governada"
+    exit 7
+  fi
   OLD="$(git -C "$SRC" rev-parse HEAD)"
   log "inicio: de=$OLD para=$SHA"
 
@@ -114,7 +109,7 @@ deploy_main() {
     NEW_MIG="$(count_new_migrations "$SRC" "$OLD" "$SHA")"
     if [[ "$NEW_MIG" -gt 0 ]]; then
       MIGRATING=1
-      log "migracoes novas aditivas: $NEW_MIG (serao aplicadas na subida, com backup e volta automatica)"
+      log "migracoes novas aditivas: $NEW_MIG (serao aplicadas na subida, com backup e recuperacao governada em caso de falha)"
     fi
   fi
 
@@ -151,50 +146,66 @@ deploy_main() {
     return 1
   }
 
+  if [[ "$MIGRATING" == "1" ]]; then
+    # Persist before checkout/config mutations. An interrupted migration deploy
+    # must not be retried automatically, even when HEAD equals the candidate.
+    if ! ( umask 077; set -o noclobber
+      printf 'state=RECOVERY_REQUIRED_UNTIL_VERIFIED\nold=%s\ncandidate=%s\ndump=%s\nprevious_migration_flag=%s\n' \
+        "$OLD" "$SHA" "$DUMP_FILE" "${PREV_MIGFLAG:-false}" > "$RECOVERY_MARKER"
+    ); then
+      log "RECUSADO: nao foi possivel registrar recuperacao de migration"
+      exit 7
+    fi
+  fi
   docker tag "$IMAGE:current" "$IMAGE:prev"
   git -C "$SRC" checkout --quiet --detach "$SHA"
   set_commit "$SHA"
-  [[ "$MIGRATING" == "1" ]] && set_env RUN_MIGRATIONS_ON_STARTUP true
 
   log "construindo imagem"
   TRIES=30; [[ "$MIGRATING" == "1" ]] && TRIES=60
   START_ATTEMPTED=0
   DEPLOY_OK=0
   if docker compose -f "$COMPOSE" build app; then
+    [[ "$MIGRATING" != "1" ]] || set_env RUN_MIGRATIONS_ON_STARTUP true
     START_ATTEMPTED=1
     if docker compose -f "$COMPOSE" up -d app && wait_healthy "$TRIES"; then
       DEPLOY_OK=1
     fi
   fi
   if [[ "$DEPLOY_OK" == "1" ]]; then
-    echo "$SHA" > "$DIR/DEPLOYED_SHA"
     if [[ "$MIGRATING" == "1" ]]; then
       set_env RUN_MIGRATIONS_ON_STARTUP "${PREV_MIGFLAG:-false}"
       log "migracoes aplicadas; flag de migracao no start restaurada"
+    fi
+    echo "$SHA" > "$DIR/DEPLOYED_SHA"
+    if [[ "$MIGRATING" == "1" ]]; then
+      rm -- "$RECOVERY_MARKER"
     fi
     log "SUCESSO: $SHA no ar e saudavel"
     docker image prune -f >/dev/null 2>&1 || true
     exit 0
   fi
 
+  if [[ "$MIGRATING" == "1" && "$START_ATTEMPTED" == "1" ]]; then
+    # The dump was taken with the previous writer live. Restoring it would
+    # erase later commits, including billing events. Even a failed "up" may
+    # have applied a migration. Do not restart the old image on this schema.
+    log "RECOVERY_REQUIRED: tentativa de subida com migration falhou; banco preservado; restore e rollback de imagem automaticos proibidos"
+    if docker compose -f "$COMPOSE" stop app >>"$LOG" 2>&1; then
+      log "app permanece parado; dump em $DUMP_FILE; recuperacao governada necessaria"
+    else
+      log "ALERTA: app nao foi confirmado parado; banco preservado; intervencao imediata necessaria"
+    fi
+    # Record the safe setting for a future start. The original value is in
+    # the marker; this does not reconfigure an already-running container.
+    if ! set_env RUN_MIGRATIONS_ON_STARTUP false; then
+      log "ALERTA: nao foi possivel desativar migration no start; intervencao imediata necessaria"
+    fi
+    exit 1
+  fi
+
   log "FALHOU: voltando para $OLD"
   if [[ "$MIGRATING" == "1" ]]; then
-    if [[ "$START_ATTEMPTED" == "1" ]]; then
-      # Never restore underneath a possibly running writer, or start the previous
-      # app against a database whose restore failed or whose backup disappeared.
-      if ! docker compose -f "$COMPOSE" stop app >>"$LOG" 2>&1; then
-        set_env RUN_MIGRATIONS_ON_STARTUP "${PREV_MIGFLAG:-false}"
-        log "ALERTA: app nao foi confirmado parado; banco nao restaurado; intervencao manual necessaria"
-        exit 1
-      fi
-      if restore_db "$DUMP_FILE" >>"$LOG" 2>&1; then
-        log "banco restaurado do dump pre-migracao"
-      else
-        set_env RUN_MIGRATIONS_ON_STARTUP "${PREV_MIGFLAG:-false}"
-        log "ALERTA: restauracao do banco FALHOU; app permanece parado; dump em $DUMP_FILE; intervencao manual necessaria"
-        exit 1
-      fi
-    fi
     # Recovery starts the previous image without running migrations again, even
     # if the original persistent flag was true. Restore that setting afterwards.
     restore_recovery_migration_flag() {
@@ -231,6 +242,10 @@ deploy_main() {
     trap - EXIT
   fi
   if [[ "$ROLLBACK_OK" == "1" ]]; then
+    # Only a successful pre-start rollback clears the marker automatically.
+    if [[ "$MIGRATING" == "1" ]]; then
+      rm -- "$RECOVERY_MARKER"
+    fi
     log "VOLTA CONCLUIDA: $OLD no ar e saudavel"
   else
     log "ALERTA: a volta nao ficou saudavel; intervencao manual necessaria"
