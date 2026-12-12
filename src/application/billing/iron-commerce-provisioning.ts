@@ -1,4 +1,5 @@
 import { quoteIronPlanChange } from "@/application/billing/iron-plan-change-quote";
+import { ironDifferenceSandboxEnabled } from "@/config/iron-difference-sandbox";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { CaktoIronProductBilling } from "@/application/billing/cakto-iron-product-billing";
 import { CaktoPaymentProvider } from "@/infrastructure/subscription/cakto-payment-provider";
@@ -120,6 +121,8 @@ export class IronCommerceProvisioning {
    * status from a checkout redirect or provider payment record.
    */
   async current(input: Pick<IronCommerceRequest, "gymId" | "expectedSubscriptionId"> & { targetPlanCode?: string }) {
+    if (input.targetPlanCode !== undefined && !ironDifferenceSandboxEnabled(this.env))
+      throw new Error("iron.change_at_renewal_checkout");
     if (!UUID.test(input.gymId) || !UUID.test(input.expectedSubscriptionId))
       throw new Error("iron.commerce_input_invalid");
     const conf = this.config();

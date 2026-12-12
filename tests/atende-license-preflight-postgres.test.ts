@@ -96,10 +96,20 @@ describe.skipIf(!url)("Atende C04 preflight on real disposable PostgreSQL", () =
     const absent = await service.inspect(ctx, { ...selector(f), subscriptionId: otherSubscriptionId });
     expect(absent.checks.find(check => check.code === "commercial_invoice")?.status).toBe("missing");
     const secondGateway = (await pool.query("INSERT INTO fmcc_billing_gateway_account(tenant_id,provider,environment,label,secret_ref,status) VALUES ($1,'asaas','sandbox','Second synthetic C04','vault://synthetic/other','enabled') RETURNING id", [f.tenantId])).rows[0].id as string;
-    await pool.query("UPDATE fmcc_billing_provider_payment SET gateway_account_id=$1 WHERE tenant_id=$2 AND invoice_id=$3", [secondGateway, f.tenantId, f.invoiceId]);
-    const mismatched = await service.inspect(ctx, selector(f));
-    expect(mismatched.checks.find(check => check.code === "payment_record")?.status).toBe("missing");
-    expect(JSON.stringify(mismatched)).not.toContain(secondGateway);
+    const before = await databaseSnapshot(f.tenantId);
+    // Migration 0030 prevents the invalid state at the database boundary.
+    await expect(pool.query("UPDATE fmcc_billing_provider_payment SET gateway_account_id=$1 WHERE tenant_id=$2 AND invoice_id=$3", [secondGateway, f.tenantId, f.invoiceId]))
+      .rejects.toMatchObject({ code: "23503", constraint: "fmcc_billing_payment_invoice_gateway_fk" });
+    expect(await databaseSnapshot(f.tenantId)).toEqual(before);
+    const preserved = await service.inspect(ctx, selector(f));
+    expect(preserved.deliveryEligible).toBe(false);
+    expect(preserved.financialSettlementVerified).toBe(false);
+    expect(JSON.stringify(preserved)).not.toContain(secondGateway);
+    // Retain a real missing-payment negative, not a fabricated inconsistent row.
+    await pool.query("DELETE FROM fmcc_billing_provider_payment WHERE tenant_id=$1 AND invoice_id=$2", [f.tenantId, f.invoiceId]);
+    const missing = await service.inspect(ctx, selector(f));
+    expect(missing.checks.find(check => check.code === "payment_record")?.status).toBe("missing");
+    expect(missing.deliveryEligible).toBe(false);
   });
 
   it("detects removed bindings, revoked gateways and inactive native products; rejects the old product", async () => {

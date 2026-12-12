@@ -57,6 +57,10 @@ function create(overrides: { snapshot?: unknown; plans?: unknown; bindings?: Arr
   return new IronCommerceProvisioning(env,transport,provider as never);
 }
 describe("IRON commerce S2S purchase boundary",()=>{
+  it("rejects the historical difference quote before provider access when sandbox is not enabled", async () => {
+    const provisioning = new IronCommerceProvisioning({ NODE_ENV: "production", FMCC_IRON_DIFFERENCE_CHANGE_SANDBOX: "true" });
+    await expect(provisioning.current({ gymId: "11111111-1111-4111-8111-111111111111", expectedSubscriptionId: "22222222-2222-4222-8222-222222222222", targetPlanCode: "IRON_GROWTH_M_2026" })).rejects.toThrow("iron.change_at_renewal_checkout");
+  });
   it("permits ONLY uniquely proven expired trials, never arbitrary suspended customers", () => {
     const ended="2025-11-17T00:00:00.000Z";
     const now=Date.parse("2026-11-17T00:00:00.000Z");

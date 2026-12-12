@@ -44,7 +44,9 @@ export class IronSupersededCancelWorker {
       // Renewals create new ledger invoices, but their verified gateway event's
       // external_reference remains the original checkout invoice (sck).
       // The self-reference equality below deliberately selects only that anchor;
-      // never choose the newest payment or an arbitrary invoice. Ambiguity fails closed.
+      // never choose the newest payment or an arbitrary invoice. EXISTS treats
+      // repeated verified observations as evidence of one payment, not new
+      // candidate anchors. Distinct invoice/payment bindings still fail closed.
       const anchors = await this.pool.query(`
         SELECT i.id AS invoice_id, p.external_payment_id, i.amount_minor, pl.interval
         FROM fmcc_billing_invoice i
@@ -52,12 +54,15 @@ export class IronSupersededCancelWorker {
           AND p.gateway_account_id=i.gateway_account_id
         JOIN fmcc_billing_gateway_account g ON g.tenant_id=i.tenant_id AND g.id=i.gateway_account_id
           AND g.provider='cakto' AND g.environment='production'
-        JOIN fmcc_billing_gateway_event e ON e.tenant_id=i.tenant_id AND e.gateway_account_id=i.gateway_account_id
-          AND e.external_payment_id=p.external_payment_id AND e.external_reference=i.id::text
-          AND e.event_type='payment_confirmed' AND e.status='processed'
         JOIN fmcc_billing_product_plan pl ON pl.tenant_id=i.tenant_id AND pl.product_id=i.product_id
           AND pl.plan_code=$5
         WHERE i.tenant_id=$1 AND i.product_id=$2 AND i.customer_id=$3 AND i.subscription_id=$4
+          AND EXISTS (
+            SELECT 1 FROM fmcc_billing_gateway_event e
+            WHERE e.tenant_id=i.tenant_id AND e.gateway_account_id=i.gateway_account_id
+              AND e.external_payment_id=p.external_payment_id AND e.external_reference=i.id::text
+              AND e.event_type='payment_confirmed' AND e.status='processed'
+          )
         LIMIT 2`, [tenantId, productId, row.customer_id, row.id, row.plan_code]);
       if (anchors.rows?.length !== 1) throw new Error("cakto.cancel_binding_invalid");
       const a = anchors.rows[0];

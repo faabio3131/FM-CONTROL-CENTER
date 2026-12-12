@@ -17,6 +17,8 @@ export function runStartupMigrations(): Promise<void> {
         logEvent("error", "database_migration_failed", {
           errorType: error instanceof Error ? error.name : "unknown",
         });
+        // Failed initialization must never be cached as a completed migration.
+        migrationPromise = undefined;
         throw error;
       });
   }

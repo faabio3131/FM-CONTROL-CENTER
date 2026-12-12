@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { pool } from "@/infrastructure/db/client";
 import { IronBillingLedgerMaterializer } from "@/infrastructure/metrics/iron-billing-ledger-materializer";
 import { IronAiCreditBilling } from "@/application/billing/iron-ai-credit-billing";
+import { IronAiCreditOutboxWorker } from "@/application/billing/iron-ai-credit-outbox-worker";
 import { recoverBlockedIronAiCredit } from "@/application/billing/recover-blocked-iron-ai-credit";
 import type { TenantContext } from "@/domain/security/tenant-context";
 
@@ -112,6 +113,29 @@ describe("IRON paid AI credits V1 real isolated PostgreSQL, no external Cakto", 
     readback.orders.set(payment,actual);
     expect(await new CaktoIronReadbackInbox(env,readback.transport).processOne()).toBe("applied");
     expect(await inbox.processOne()).toBe("idle");
+    // The order belongs to this gym, not a mutable plan row. The original
+    // subscription remains immutable in the order even after a valid upgrade.
+    const original=(await pool.query<{subscription_id:string}>("SELECT subscription_id FROM fmcc_iron_ai_credit_order WHERE id=$1",[orderId])).rows[0].subscription_id;
+    await pool.query("UPDATE fmcc_billing_subscription SET status='cancelled' WHERE id=$1",[original]);
+    const successor=(await pool.query<{id:string}>("INSERT INTO fmcc_billing_subscription(tenant_id,product_id,customer_id,plan_code,status,paid_through,supersedes_subscription_id) VALUES($1,$2,$3,'IRON_START_M_2026','active',now()+interval '30 days',$4) RETURNING id",[tenant,productId,customerId,original])).rows[0].id;
+    const sent: Array<{url:string;body:unknown}>=[];
+    const transport=(async(input:RequestInfo|URL,init?:RequestInit)=>{
+      sent.push({url:String(input),body:JSON.parse(String(init?.body))});
+      return new Response(null,{status:200});
+    }) as typeof fetch;
+    const workerEnv={...env,FMCC_IRON_CONTROL_PLANE_URL:"https://api.ironfitcore.com.br/api/v1/control-plane/fmcc",FMCC_IRON_CONTROL_PLANE_TOKEN:"ci-only-control-plane-token-credit-test"};
+    const foreignWorker=new IronAiCreditOutboxWorker(pool,{...workerEnv,FMCC_IRON_BILLING_TENANT_ID:tenant+"-foreign"},transport);
+    expect(await foreignWorker.processOne()).toBe("idle");
+    expect(sent).toHaveLength(0);
+    const worker=new IronAiCreditOutboxWorker(pool,workerEnv,transport);
+    expect(await worker.processOne()).toBe("delivered");
+    expect(sent).toHaveLength(1);
+    expect(sent[0].body).toMatchObject({tenantId:gym,sourceInvoiceId:orderId,paymentStatus:"PAID"});
+    expect(await worker.processOne()).toBe("idle");
+    // Restore only synthetic test state for the following independent gross
+    // billing assertions; there is no production or external provider call.
+    await pool.query("DELETE FROM fmcc_billing_subscription WHERE id=$1",[successor]);
+    await pool.query("UPDATE fmcc_billing_subscription SET status='active' WHERE id=$1",[original]);
     const refund=signed("refund",19.9,payment);
     expect(await inbox.accept("ai_credits",refund.headers,refund.raw)).toBe("queued");
     expect(await inbox.accept("ai_credits",refund.headers,refund.raw)).toBe("duplicate");
@@ -144,6 +168,30 @@ describe("IRON paid AI credits V1 real isolated PostgreSQL, no external Cakto", 
     await expect(recoverBlockedIronAiCredit(context,productId,outboxId)).rejects.toThrow("iron.credits_recovery_not_ready");
     const recovered=await pool.query("SELECT status,attempts FROM fmcc_iron_ai_credit_outbox WHERE id=$1",[outboxId]);
     expect(recovered.rows[0]).toEqual({status:"retry",attempts:0});
+
+    // Synthetic lost acknowledgement at the attempt ceiling: a live owner
+    // must retain its claim; an unclaimed exhausted predecessor must not
+    // permanently prevent the refund revocation from reaching IRON.
+    const grant=(await pool.query<{id:string}>(`UPDATE fmcc_iron_ai_credit_outbox
+      SET status='processing',attempts=12,delivered_at=NULL,claim_token=gen_random_uuid(),
+        lease_until=now()+interval '5 minutes',created_at=now()-interval '10 minutes'
+      WHERE order_id=$1 AND event_type='GRANT' RETURNING id`,[orderId])).rows[0].id;
+    const callsBefore=sent.length;
+    expect(await worker.processOne()).toBe("idle");
+    expect(sent).toHaveLength(callsBefore);
+    expect((await pool.query("SELECT status FROM fmcc_iron_ai_credit_outbox WHERE id=$1",[grant])).rows[0].status).toBe("processing");
+    await pool.query(`UPDATE fmcc_iron_ai_credit_outbox
+      SET status='retry',claim_token=NULL,lease_until=NULL,available_at=now()
+      WHERE id=$1`,[grant]);
+    expect(await foreignWorker.processOne()).toBe("idle");
+    expect(await worker.processOne()).toBe("blocked");
+    expect(sent).toHaveLength(callsBefore);
+    expect((await pool.query("SELECT status,claim_token,lease_until,last_error_code FROM fmcc_iron_ai_credit_outbox WHERE id=$1",[grant])).rows[0])
+      .toEqual({status:"blocked",claim_token:null,lease_until:null,last_error_code:"iron.credits_delivery_attempts_exhausted"});
+    expect(await worker.processOne()).toBe("delivered");
+    expect(sent).toHaveLength(callsBefore+1);
+    expect(sent[callsBefore]).toMatchObject({url:workerEnv.FMCC_IRON_CONTROL_PLANE_URL+"/ai/credits/revoke",body:{tenantId:gym,sourceInvoiceId:orderId}});
+    expect(await worker.processOne()).toBe("idle");
     const foreign=await pool.query<{n:number}>(
       "SELECT count(*)::int n FROM fmcc_iron_ai_credit_order WHERE gym_id=$1 AND tenant_id<>$2",
       [gym,tenant]);

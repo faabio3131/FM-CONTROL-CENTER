@@ -8,13 +8,15 @@ set -euo pipefail
 : "${PGDATABASE:=fmcc}"
 : "${FMCC_RESTORE_DATABASE:=fmcc_restore_smoke}"
 
-if [[ ! "${FMCC_RESTORE_DATABASE}" =~ ^[a-zA-Z0-9_]+$ ]]; then
-  echo "invalid restore database name" >&2
+if [[ "${NODE_ENV:-}" != test || "${FMCC_DISPOSABLE_RESTORE_SMOKE:-}" != YES ||
+      ( "${PGHOST}" != 127.0.0.1 && "${PGHOST}" != localhost ) ||
+      "${PGDATABASE}" != fmcc || "${FMCC_RESTORE_DATABASE}" != fmcc_restore_smoke ]]; then
+  echo "isolated CI restore target required" >&2
   exit 1
 fi
 
 tmpdir="$(mktemp -d)"
-chmod 0777 "${tmpdir}"
+chmod 0700 "${tmpdir}"
 cleanup() {
   docker run --rm --network host -e PGPASSWORD="${PGPASSWORD}" postgres:18 \
     psql -v ON_ERROR_STOP=1 -h "${PGHOST}" -p "${PGPORT}" -U "${PGUSER}" -d postgres \
@@ -26,6 +28,7 @@ trap cleanup EXIT
 echo "Creating logical backup from isolated CI database..."
 docker run --rm --network host \
   -e PGPASSWORD="${PGPASSWORD}" \
+  --user "$(id -u):$(id -g)" \
   -v "${tmpdir}:/backup" \
   postgres:18 \
   pg_dump -h "${PGHOST}" -p "${PGPORT}" -U "${PGUSER}" -d "${PGDATABASE}" \
@@ -43,10 +46,11 @@ docker run --rm --network host \
 echo "Restoring backup..."
 docker run --rm --network host \
   -e PGPASSWORD="${PGPASSWORD}" \
+  --user "$(id -u):$(id -g)" \
   -v "${tmpdir}:/backup" \
   postgres:18 \
   pg_restore -h "${PGHOST}" -p "${PGPORT}" -U "${PGUSER}" \
-  -d "${FMCC_RESTORE_DATABASE}" --no-owner --no-privileges /backup/fmcc.dump
+  -d "${FMCC_RESTORE_DATABASE}" --no-owner --no-privileges --exit-on-error /backup/fmcc.dump
 
 echo "Verifying restored FMCC schema..."
 check="$(docker run --rm --network host \

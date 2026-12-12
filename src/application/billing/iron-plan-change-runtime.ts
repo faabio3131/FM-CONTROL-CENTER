@@ -1,3 +1,4 @@
+import { assertIronDifferenceSandboxScope } from "@/config/iron-difference-sandbox";
 import { pool } from "@/infrastructure/db/client";
 import { processDueIronPlanChange } from "./iron-plan-change-worker";
 import type { Authorization, IronPlanChangePorts, Payment } from "./iron-plan-change";
@@ -19,6 +20,7 @@ export function startIronPlanChangeSandbox() {
       database.pathname !== "/fmcc_cross_ci" || !tenantId || !productId ||
       !token || token.length < 32 || !providerToken || providerToken.length < 32 || token === providerToken)
     throw Error("iron.change_sandbox_configuration");
+  assertIronDifferenceSandboxScope({tenantId,productId});
   const abort = new AbortController();
   const call = async <T>(path: string, body: unknown): Promise<T> => {
     const result = await fetch("http://127.0.0.1:18462/" + path, {method:"POST", redirect:"error",

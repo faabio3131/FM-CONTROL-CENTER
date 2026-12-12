@@ -119,7 +119,7 @@ describe("Asaas checkout boundary", () => {
   expect(fetchMock.mock.calls[1][0]).toContain("externalReference=fmcc-buyer-123456");
  });
 
- it("recovers customer by CPF/CNPJ before creating a duplicate", async () => {
+ it("blocks document-only recovery without creating a duplicate", async () => {
   const fetchMock = vi.fn()
    .mockResolvedValueOnce({
     ok: false,
@@ -141,13 +141,12 @@ describe("Asaas checkout boundary", () => {
      }],
     }),
    });
-  const result = await new AsaasCheckoutClient(fetchMock).reconcileCustomer({
+  await expect(new AsaasCheckoutClient(fetchMock).reconcileCustomer({
    currentExternalId: "cus_stale",
    reference: "fmcc-buyer-123456",
    name: "Cliente Teste",
    cpfCnpj: "12345678909",
-  });
-  expect(result).toEqual({ customerId: "cus_by_document", source: "document" });
+  })).rejects.toThrow("customer_document_requires_review");
   expect(fetchMock).toHaveBeenCalledTimes(3);
   expect(fetchMock.mock.calls[2][0]).toContain("cpfCnpj=12345678909");
   expect(fetchMock.mock.calls.every(call => call[1].method === "GET")).toBe(true);
@@ -207,6 +206,21 @@ describe("Asaas checkout boundary", () => {
    cpfCnpj: "12345678909",
   })).rejects.toThrow("identity_mismatch");
   expect(fetchMock).toHaveBeenCalledTimes(1);
+ });
+
+ it.each([undefined, "fmcc-buyer-other-tenant"])("rejects saved provider ID without the exact binding (%s), even with matching document", async (externalReference) => {
+  const fetchMock = vi.fn().mockResolvedValue({
+   ok: true,
+   json: async () => ({id: "cus_saved", externalReference, cpfCnpj: "12345678909"}),
+  });
+  await expect(new AsaasCheckoutClient(fetchMock).reconcileCustomer({
+   currentExternalId: "cus_saved",
+   reference: "fmcc-buyer-123456",
+   name: "Cliente Teste",
+   cpfCnpj: "12345678909",
+  })).rejects.toThrow("customer_reference_mismatch");
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(fetchMock.mock.calls[0][1].method).toBe("GET");
  });
 
  it("retrieves Pix QR code by GET only", async () => {

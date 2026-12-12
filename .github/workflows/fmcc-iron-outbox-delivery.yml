@@ -30,8 +30,8 @@ jobs:
             exit 0
           fi
           case "$FMCC_IRON_OUTBOX_WORKER_BASE_URL" in
-            https://*) ;;
-            *) echo "::error::Outbox worker base URL must use HTTPS"; exit 1 ;;
+            https://app.fmcommand.com.br|https://app.fmcommand.com.br/) ;;
+            *) echo "::error::Outbox worker URL must be the approved FM Command V1 HTTPS host"; exit 1 ;;
           esac
           echo "::add-mask::$FMCC_IRON_OUTBOX_WORKER_SECRET"
           echo "ready=true" >> "$GITHUB_OUTPUT"

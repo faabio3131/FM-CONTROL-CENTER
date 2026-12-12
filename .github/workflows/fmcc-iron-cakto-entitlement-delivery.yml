@@ -19,7 +19,7 @@ jobs:
     env:
       FMCC_CAKTO_OUTBOX_ENABLED: ${{ vars.FMCC_CAKTO_OUTBOX_ENABLED }}
       FMCC_AUTOMATION_BASE_URL: ${{ vars.FMCC_AUTOMATION_BASE_URL }}
-      FMCC_ALERT_AUTOMATION_SCHEDULER_SECRET: ${{ secrets.FMCC_ALERT_AUTOMATION_SCHEDULER_SECRET }}
+      FMCC_IRON_ENTITLEMENT_WORKER_SECRET: ${{ secrets.FMCC_IRON_ENTITLEMENT_WORKER_SECRET }}
     steps:
       - name: Enforce Cakto commercial activation gate
         id: gate
@@ -31,7 +31,7 @@ jobs:
             echo "ready=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [[ -z "$FMCC_AUTOMATION_BASE_URL" || -z "$FMCC_ALERT_AUTOMATION_SCHEDULER_SECRET" ]]; then
+          if [[ -z "$FMCC_AUTOMATION_BASE_URL" || -z "$FMCC_IRON_ENTITLEMENT_WORKER_SECRET" ]]; then
             echo "::error::Cakto enabled but automation URL/secret missing."
             exit 1
           fi
@@ -39,7 +39,7 @@ jobs:
             https://app.fmcommand.com.br|https://app.fmcommand.com.br/) ;;
             *) echo "::error::Cakto worker URL must be the approved FM Command V1 HTTPS host."; exit 1 ;;
           esac
-          echo "::add-mask::$FMCC_ALERT_AUTOMATION_SCHEDULER_SECRET"
+          echo "::add-mask::$FMCC_IRON_ENTITLEMENT_WORKER_SECRET"
           echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Deliver canonical Cakto entitlement claims
@@ -52,7 +52,7 @@ jobs:
           correlation="fmcc-cakto-iron-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           status="$(curl --silent --show-error --max-time 35 --output "$response_file" --write-out '%{http_code}' \
             --request POST \
-            --header "Authorization: Bearer $FMCC_ALERT_AUTOMATION_SCHEDULER_SECRET" \
+            --header "Authorization: Bearer $FMCC_IRON_ENTITLEMENT_WORKER_SECRET" \
             --header "X-Correlation-ID: $correlation" \
             "${FMCC_AUTOMATION_BASE_URL%/}/api/internal/automation/iron/entitlements/drain")"
           if [[ "$status" != "200" ]]; then
@@ -72,6 +72,13 @@ jobs:
           if sum(result[k] for k in required) < 1 or sum(result[k] for k in required) > 5:
               sys.exit("Cakto worker outcome count is invalid")
           print("Cakto entitlement drain: delivered={delivered}, retry={retry}, blocked={blocked}, idle={idle}".format(**result))
-          if result["retry"] or result["blocked"]:
-              sys.exit("Cakto entitlement drain needs attention")
+          superseded = result.get("superseded")
+          cancel_keys = ("cancelled", "retry", "failed", "not_configured", "idle")
+          if not isinstance(superseded, dict) or any(type(superseded.get(k)) is not int or not 0 <= superseded[k] <= 3 for k in cancel_keys):
+              sys.exit("Cakto recurrence cancellation outcome is invalid")
+          if not 1 <= sum(superseded[k] for k in cancel_keys) <= 3:
+              sys.exit("Cakto recurrence cancellation count is invalid")
+          print("Cakto recurrence cancellation: " + ", ".join(f"{k}={superseded[k]}" for k in cancel_keys))
+          if result["retry"] or result["blocked"] or any(superseded[k] for k in ("retry", "failed", "not_configured")):
+              sys.exit("Cakto entitlement/cancellation drain needs attention")
           PY

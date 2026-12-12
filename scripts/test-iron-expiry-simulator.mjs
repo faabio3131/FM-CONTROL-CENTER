@@ -5,9 +5,12 @@ import test from 'node:test';
 import { Sandbox } from '../tests/fixtures/iron-plan-change-sandbox.mjs';
 import { quoteIronPlanChange } from '../src/application/billing/iron-plan-change-quote.ts';
 
+// LEGACY SANDBOX ONLY, not evidence for commercial rule #317.
 // The worker uses the injected SQLite invoice provider here. Fail if it attempts
 // to post a renewal or consult the PostgreSQL ledger in either unpaid scenario.
 const hooks = registerHooks({ resolve(specifier, context, next) {
+  if (specifier === '@/config/iron-difference-sandbox')
+    return next(new URL('../src/config/iron-difference-sandbox.ts', import.meta.url).href, context);
   if (specifier === './iron-plan-change')
     return next(new URL('../src/application/billing/iron-plan-change.ts', import.meta.url).href, context);
   if (specifier.startsWith('@/infrastructure/billing/iron-plan-change-'))
@@ -21,8 +24,16 @@ const index = migration.slice(migration.indexOf('CREATE UNIQUE INDEX'));
 const due = '2026-12-01T12:00:00.000Z';
 const initial = '2026-11-16T12:00:00.000Z';
 const scope = {tenantId:'tenant-test',productId:'iron-test'};
+// Synthetic SQLite adapter, never opens the PostgreSQL URL.
+const sandboxEnv={NODE_ENV:'test',DATABASE_URL:'postgresql://localhost/fmcc_cross_ci',
+  FMCC_IRON_DIFFERENCE_CHANGE_SANDBOX:'true',FMCC_IRON_PLAN_CHANGE_MODE:'sandbox',
+  FMCC_IRON_BILLING_TENANT_ID:scope.tenantId,FMCC_IRON_PRODUCT_ID:scope.productId};
 
 for (const confirmed of [true,false]) test(confirmed ? 'confirmed unpaid expiry releases next cycle' : 'uncertain payment reserves gym for reconciliation', async t => {
+  for(const [key,value] of Object.entries(sandboxEnv)){
+    const old=process.env[key];process.env[key]=value;
+    t.after(()=>{if(old===undefined)delete process.env[key];else process.env[key]=old;});
+  }
   const provider = new Sandbox(':memory:',initial);
   t.after(()=>provider.db.close());
   provider.db.exec(`CREATE TABLE fmcc_iron_plan_change_request(id TEXT PRIMARY KEY,tenant_id TEXT,
@@ -38,6 +49,7 @@ for (const confirmed of [true,false]) test(confirmed ? 'confirmed unpaid expiry 
   // Adapt only claim, lease and writeback for the SQLite rehearsal. Persist the
   // status selected by the actual worker and enforce the actual migration index.
   const db = {
+    options:{connectionString:sandboxEnv.DATABASE_URL},
     query(sql,args) {
       if (sql.includes('WITH candidate')) {
         const saved = provider.get('SELECT * FROM fmcc_iron_plan_change_request WHERE id=?',change.changeId);

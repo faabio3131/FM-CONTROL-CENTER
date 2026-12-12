@@ -24,13 +24,20 @@ export async function recoverBlockedIronAiCredit(context:TenantContext, productI
       throw new Error("iron.credits_recovery_scope_denied");
     const result=await tx.execute<Blocked>(sql`
       SELECT q.id,q.attempts,q.event_type,o.status AS order_status,
-        s.status AS subscription_status,s.paid_through,o.gym_id
+        current_subscription.status AS subscription_status,current_subscription.paid_through,o.gym_id
       FROM fmcc_iron_ai_credit_outbox q
       JOIN fmcc_iron_ai_credit_order o ON o.id=q.order_id
       JOIN fmcc_billing_subscription s ON s.tenant_id=o.tenant_id AND s.id=o.subscription_id
         AND s.product_id=o.product_id AND s.customer_id=o.customer_id
       JOIN fmcc_billing_customer_binding b ON b.tenant_id=o.tenant_id AND b.product_id=o.product_id
         AND b.customer_id=o.customer_id AND b.external_tenant_id=o.gym_id::text
+      LEFT JOIN LATERAL (
+        SELECT candidate.status,candidate.paid_through
+        FROM fmcc_billing_subscription candidate
+        WHERE candidate.tenant_id=o.tenant_id AND candidate.product_id=o.product_id
+          AND candidate.customer_id=o.customer_id AND candidate.status='active'
+          AND candidate.paid_through>now()
+      ) current_subscription ON q.event_type='GRANT' AND o.status='paid'
       WHERE q.id=${outboxId} AND q.status='blocked' AND q.claim_token IS NULL
         AND q.lease_until IS NULL AND o.tenant_id=${context.tenantId} AND o.product_id=${productId}
       FOR UPDATE OF q,o,s

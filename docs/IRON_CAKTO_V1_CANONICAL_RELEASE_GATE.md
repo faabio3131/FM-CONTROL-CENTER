@@ -19,3 +19,27 @@
 - Checkout assistido: autorização agora exige tenant corporativo de billing IRON, billing:write, owner/admin e step-up do mesmo ator antes do lookup. Corpo limitado e estrito. Nenhuma operação de pagamento real.
 - Entitlement outbox: claims esgotados e expirados são marcados blocked, sem novo envio, limpando token antigo e desbloqueando o FIFO conforme sua semântica terminal existente. Read-model prioriza assinatura ativa/past_due/suspended sobre upgrade pendente/cancelado. Regressões no mesmo gate PostgreSQL.
 - Evidência/CI pendente na candidata; checkpoint IRON #243. Nenhum deploy, alteração de preço, credencial ou migration.
+
+### 10/12/2026 — DELTA de fronteira legada e recuperação (candidata)
+- #241 integrada após 6/6 CI e parecer independente delta aprovado. A rota de diferença de preço e a cotação histórica ficam exclusivamente em sandbox local explícito; produção jamais reabre esse mecanismo. Regra #317 permanece autoridade.
+- Fila histórica Asaas: claims esgotados abandonados são bloqueados antes da seleção FIFO, com fence de token e escopo IRON/tenant; não habilita Asaas no lançamento. Inicialização de migrations permite nova chamada explícita após rejeição, sem fingir sucesso.
+- Scripts de certificação com escrita exigem banco local descartável explícito, e restore smoke exige alvo distinto previsto, permissões 0700 e pg_restore fail-closed. Gates pendentes; sem deploy, migration física ou alteração financeira real. CURRENT backend #243.
+
+### DELTA pós-auditoria — reversão e cobertura
+Reembolso da última competência recalcula a vigência paga remanescente sem apagar a trilha da fatura. Assinatura cancelada não é reaberta por reembolso; entrega de cancelamento existente segue a cobertura remanescente. Recuperação paga exige prova do primeiro ciclo (inclusive histórico posteriormente revertido), sem usar competência revertida para nova cobertura. Regressão PostgreSQL no fluxo integral sintético; CI pendente. Sem alteração real de provider ou dados.
+
+### Isolamento de capacidades agendadas
+Cada rota usa token exclusivo: `FMCC_IRON_CREDIT_WORKER_SECRET`, `FMCC_IRON_ENTITLEMENT_WORKER_SECRET`, `FMCC_IRON_CAKTO_READBACK_WORKER_SECRET`. O workflow correspondente usa apenas seu segredo. Provisionar valores diferentes e verificar operação em homologação antes da promoção; não copiar o token de alertas. Falha/ausência de configuração deve impedir operações. Cancelamento de recorrência anterior tem resultado validado separadamente, inclusive `failed` e `not_configured`. Este delta não altera credenciais reais nem ativa rotinas externas.
+
+O script `scripts/verify-iron-plan-change.mjs` valida consistência de extratos normalizados conforme #317 (não prova sua autenticidade). A antiga verificação de diferença reside apenas em fixture histórico para regressão de sandbox; nunca usar como critério comercial.
+
+### 10/12/2026 — invariantes de persistência
+Migration 0029 protege relacionamento de upgrade por tenant/produto/cliente, impede auto-referência, mantém histórico abandonado sem bloquear nova contratação elegível e vincula outbox à mesma fatura/assinatura. Leases coerentes e status explícitos. Solicitações de diferença são exclusivamente sandbox; IDs são externos ao ledger Command e não devem referenciar a tabela local. Somente expiração definitiva libera nova tentativa. Tabelas SQL-first de 0022–0025 mantidas por migrations revisadas, não por push direto do ORM. Teste PG descartável obrigatório. Sem alteração de banco físico. A FK geral de plano exige reconciliação de todos os produtos do Command, não foi antecipada.
+
+### 10/12/2026 — readback e liquidação pós-auditoria
+Oferta histórica é vinculada por ID normalizado do HMAC e READ autenticado (pedido, produto, valor, checkout, assinatura); observações anteriores sem ID exigem identificação única. Checkout novo continua recusando ofertas ambíguas. Pagamento confirmado com recorrência cancelada ou assinatura local terminal entra em revisão financeira durável no inbox, sem reativação, novo período ou falsa duplicata. Receipt repetido exige mesma identidade imutável. Nova compra conflitante no mesmo anchor não é reconhecida como duplicata. Lease expirado não confirma processamento. Janela #317 recusa tempo/preço/intervalo inválido. Liquidação compartilhada bloqueia fatura e pagamento, recusa estados terminais e preserva intent Vende congelado em replay. Testes reais PG em CI, chamadas de provider simuladas; homologação física pendente.
+
+### 10/12/2026 — integridade compartilhada (0030)
+Vínculo da fatura é autoridade para gateway do pagamento, produto do resultado idempotente, escopo de emissão IRON e produto/assinatura do outbox Vende. FKs compostas, schema e snapshot coerentes; regressão PG com dados descartáveis, negativas e positivas de produtos distintos. A preparação de assinatura já resolve plano por tenant+produto+planCode ativo e usa mapeamentos próprios IRON/Atende; uma FK global para um catálogo IRON seria incorreta. Não alterar nem apagar histórico; registros físicos inconsistentes impedem migration e exigem reconciliação governada. Sem aplicação física.
+
+- Recertificação 11/12/2026 (delta em candidata #242): uma observação adicional do pagamento original não é outra âncora de cancelamento; ambiguidades reais entre pagamentos distintos continuam bloqueadas. O worker de créditos trata tentativas esgotadas sem violar leases ativos ou escopo de tenant/produto. Evidência requerida: regressões PG no novo SHA; não representa homologação Cakto real.

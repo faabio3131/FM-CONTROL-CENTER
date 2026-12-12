@@ -353,7 +353,7 @@ export class CaktoPaymentProvider implements PaymentProvider {
    * A stale approval after a terminal reversal is never treated as a payment.
    */
   async confirmFinancialEvent(event: PaymentEvent, sourceEvent: string, transport: typeof fetch = fetch):
-    Promise<{ event: PaymentEvent; evidence: string } | null> {
+    Promise<{ event: PaymentEvent; evidence: string; requiresFinancialReview: boolean } | null> {
     const clientId=this.env.FMCC_CAKTO_READ_CLIENT_ID;
     const clientSecret=this.env.FMCC_CAKTO_READ_CLIENT_SECRET;
     if(!clientId||!clientSecret||!event.paymentRef||!REF.test(event.paymentRef)||!REF.test(event.subscriptionRef))
@@ -368,9 +368,11 @@ export class CaktoPaymentProvider implements PaymentProvider {
       clientSecret===this.env.FMCC_CAKTO_RECEIPT_CLIENT_SECRET ||
       clientSecret===this.env.FMCC_CAKTO_WEBHOOK_SECRET)
       throw new Error("cakto.readback_binding_invalid");
-    const offers=this.offers.filter(o=>o.planCode===event.offerPlanCode&&o.interval===event.offerInterval);
-    if(offers.length!==1) throw new Error("cakto.readback_binding_invalid");
-    const offer=offers[0];
+    // The HMAC-normalized offer ID is immutable for new observations. Old inbox
+    // rows without this field must still resolve uniquely by authenticated order.
+    const offers=this.offers.filter(o=>o.planCode===event.offerPlanCode&&o.interval===event.offerInterval&&
+      (event.offerId===undefined||o.offerId===event.offerId));
+    if(!offers.length) throw new Error("cakto.readback_binding_invalid");
     const key=oauthKey("read",clientId,clientSecret);
     let token:string|undefined;
     const controller=new AbortController();
@@ -407,17 +409,25 @@ export class CaktoPaymentProvider implements PaymentProvider {
       const order=await read("orders/"+event.paymentRef+"/",{method:"GET",headers});
       const product=order.product as {id?:unknown}|null;
       if(order.id!==event.paymentRef||order.sck!==event.subscriptionRef||order.offer_type!=="main"||
-        order.currency!=="BRL"||product?.id!==offer.productId||
-        order.type!==(offer.interval==="one_time"?"unique":"subscription")||
-        money(order.amount)!==offer.amountMinor)
+        order.currency!=="BRL"||order.type!==(event.offerInterval==="one_time"?"unique":"subscription"))
         throw new Error("cakto.readback_binding_invalid");
-      // Order GET has checkoutUrl but does not guarantee an offer object.
-      // Bind the approved hosted checkout path, not arbitrary query parameters.
-      const url=typeof order.checkoutUrl==="string"?new URL(order.checkoutUrl):null;
-      const configured=new URL(offer.checkoutUrl);
-      if(!url||url.origin!==configured.origin||url.pathname!==configured.pathname||url.username||url.password||
-        this.offers.filter(o=>o.productId===offer.productId&&new URL(o.checkoutUrl).pathname===configured.pathname).length!==1)
+      // Resolve historical offers by independently authenticated order identity.
+      // Do not weaken the uniqueness of a hosted checkout path for a product.
+      let url:URL;
+      try { url=new URL(String(order.checkoutUrl??"")); }
+      catch { throw new Error("cakto.readback_binding_invalid"); }
+      if(url.username||url.password) throw new Error("cakto.readback_binding_invalid");
+      const matched=offers.filter(o=>{
+        const configured=new URL(o.checkoutUrl);
+        return product?.id===o.productId&&money(order.amount)===o.amountMinor&&
+          url.origin===configured.origin&&url.pathname===configured.pathname;
+      });
+      if(matched.length!==1||this.offers.filter(o=>o.productId===product?.id&&
+          new URL(o.checkoutUrl).origin===url.origin&&new URL(o.checkoutUrl).pathname===url.pathname).length!==1)
         throw new Error("cakto.readback_binding_invalid");
+      const offer=matched[0];
+      if(event.type==="payment_confirmed"&&(!event.amount||event.amount.currency!=="BRL"||
+          event.amount.amountMinor!==offer.amountMinor))throw new Error("cakto.readback_binding_invalid");
       let subscriptionStatus:unknown=null;
       let subscriptionId:unknown=null;
       if(offer.interval!=="one_time"){
@@ -439,11 +449,14 @@ export class CaktoPaymentProvider implements PaymentProvider {
         subscriptionId=sub.id;subscriptionStatus=sub.status;
       }else if(order.subscription!==null) throw new Error("cakto.readback_binding_invalid");
       let occurredAt:Date;
+      let requiresFinancialReview=false;
       if(event.type==="payment_confirmed"){
         if(["refunded","chargedback","canceled"].includes(String(order.status)))return null;
         if(order.status!=="paid")throw new Error("cakto.readback_not_confirmed");
-        if(offer.interval!=="one_time"&&subscriptionStatus==="canceled")return null;
-        if(offer.interval!=="one_time"&&subscriptionStatus!=="active")
+        // A paid order and a cancelled recurrence are different financial facts.
+        // Preserve verified proof, but never authorize automatic activation.
+        requiresFinancialReview=offer.interval!=="one_time"&&subscriptionStatus==="canceled";
+        if(offer.interval!=="one_time"&&subscriptionStatus!=="active"&&!requiresFinancialReview)
           throw new Error("cakto.readback_not_confirmed");
         occurredAt=date(order.paidAt);
       }else if(event.type==="payment_refunded"){
@@ -459,11 +472,11 @@ export class CaktoPaymentProvider implements PaymentProvider {
         if(subscriptionStatus!=="canceled")throw new Error("cakto.readback_not_confirmed");
         occurredAt=date(order.createdAt);
       }
-      const confirmed={...event,occurredAt};
+      const confirmed={...event,offerId:offer.offerId,occurredAt};
       const evidence=createHash("sha256").update(JSON.stringify([event.paymentRef,event.subscriptionRef,
         offer.offerId,offer.productId,offer.amountMinor,order.status,subscriptionId,subscriptionStatus,
         occurredAt.toISOString()])).digest("hex");
-      return {event:confirmed,evidence};
+      return {event:confirmed,evidence,requiresFinancialReview};
     }catch(e){
       if(e instanceof Error&&/^cakto\.readback_(binding_invalid|timestamp_invalid|not_confirmed|unavailable)$/.test(e.message))throw e;
       throw new Error("cakto.readback_unavailable");
@@ -550,6 +563,6 @@ export class CaktoPaymentProvider implements PaymentProvider {
     // Two payment-success events for the same order are one cycle, never two.
     const tag = type === "payment_confirmed" ? "pay" : type === "payment_overdue" ? "late" : type === "payment_refunded" ? "refund" : "cancel";
     return {eventId: tag + ":" + data.id, type, subscriptionRef: data.sck as string,
-      paymentRef: data.id, amount: type === "payment_confirmed" ? { amountMinor: monetary!, currency: "BRL" } : null, occurredAt, offerInterval: matched.interval, offerPlanCode: matched.planCode};
+      paymentRef: data.id, amount: type === "payment_confirmed" ? { amountMinor: monetary!, currency: "BRL" } : null, occurredAt, offerInterval: matched.interval, offerPlanCode: matched.planCode, offerId: matched.offerId};
   }
 }
