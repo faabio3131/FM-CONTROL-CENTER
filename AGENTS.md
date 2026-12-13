@@ -421,3 +421,5 @@ O verificador CLI de Start→Growth aceita somente cobrança integral na janela 
 - CC-005-F3.3: previous closed UTC month is recomputed under the same ledger projection lock; preserve F11 versioned UTC period semantics rather than silently introducing BRT into existing metrics. PostgreSQL regression checks both periods. No provider or production activation.
 
 - 13/12/2026 — CIs #731/#1617/#888 falharam no mesmo TS2769 do fixture INFRA-04: ProcessEnv requer NODE_ENV. Fixture mantém allowlist de variáveis sintéticas e explicita NODE_ENV=test, sem importar secrets ou mudar gates. Reteste integral obrigatório.
+
+- 13/12/2026 — Foundation #1618, Cognitive #889 e interop Backend S0 #2353 falharam na mesma regressão D-03: fixture de página indisponível responde HTTP 503, portanto o transporte canônico emite RetryableConnectorError. Teste separado exige classe e mensagem exatas, sem retorno parcial; seis cenários de contrato inválido passam a exigir códigos exatos e número de chamadas. Não alterado o comportamento produtivo. Reteste integral pendente.

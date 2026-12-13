@@ -194,18 +194,31 @@ describe("D-03 IRON snapshot pagination", () => {
     );
   });
 
-  it("rejects a repeated cursor, duplicate tenant, changed anchor or missing page", async () => {
+  it("rejects every malformed traversal with its specific contract error", async () => {
     const cases = [
-      [page(0, 50, "next"), page(50, 50, "next")],
-      [page(0, 50, "next"), page(49, 1, null)],
-      [page(0, 50, "next"), { ...page(50, 1, null), as_of: "2026-12-14T00:00:00.000Z" }],
-      [page(0, 50, "next"), { ...page(50, 1, null), page: undefined }],
-      [page(0, 50, "next")],
-      [{ ...page(0, 1, null), trials: [{ tenant_id: "other" }] }],
-      [{ ...page(0, 1, null), summary: { ...page(0, 1, null).summary, customers: 2 } }],
+      { pages: [page(0, 50, "next"), page(50, 50, "next")], code: "integration.iron_snapshot_cursor_cycle" },
+      { pages: [page(0, 50, "next"), page(49, 1, null)], code: "integration.iron_snapshot_duplicate_tenant" },
+      { pages: [page(0, 50, "next"), { ...page(50, 1, null), as_of: "2026-12-14T00:00:00.000Z" }], code: "integration.iron_snapshot_pagination_changed" },
+      { pages: [page(0, 50, "next"), { ...page(50, 1, null), page: undefined }], code: "integration.iron_snapshot_pagination_lost" },
+      { pages: [{ ...page(0, 1, null), trials: [{ tenant_id: "other" }] }], code: "integration.iron_snapshot_tenant_mismatch" },
+      { pages: [{ ...page(0, 1, null), summary: { ...page(0, 1, null).summary, customers: 2 } }], code: "integration.iron_snapshot_summary_mismatch" },
     ];
-    for (const pages of cases) {
-      await expect(connectorFor(pages).connector.pull(context, source)).rejects.toThrow(/integration\.iron_snapshot/);
+    for (const { pages, code } of cases) {
+      const count = pages.length;
+      const { connector, fetcher } = connectorFor(pages);
+      await expect(connector.pull(context, source)).rejects.toMatchObject({ message: code });
+      expect(fetcher).toHaveBeenCalledTimes(count);
     }
+  });
+
+  it("keeps an unavailable subsequent page retryable and never returns a partial pull", async () => {
+    const { connector, fetcher } = connectorFor([page(0, 50, "next")]);
+    // The missing fixture page produces HTTP 503, not an invalid 200
+    // envelope. Keep the existing transport-level retry classification.
+    await expect(connector.pull(context, source)).rejects.toMatchObject({
+      name: "RetryableConnectorError",
+      message: "integration.iron_upstream_retryable",
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 });
