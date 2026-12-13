@@ -25,9 +25,9 @@ jobs:
         shell: bash
         run: |
           if [ -z "$FMCC_IRON_OUTBOX_WORKER_BASE_URL" ] || [ -z "$FMCC_IRON_OUTBOX_WORKER_SECRET" ]; then
-            echo "::notice::IRON outbox delivery worker is not configured; no license operations executed."
+            echo "::error::Required IRON production worker configuration is missing; no operation executed."
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            exit 1
           fi
           case "$FMCC_IRON_OUTBOX_WORKER_BASE_URL" in
             https://app.fmcommand.com.br|https://app.fmcommand.com.br/) ;;
