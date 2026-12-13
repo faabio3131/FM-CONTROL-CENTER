@@ -153,8 +153,8 @@ export class KordenaBillingConnector {
       method: route.method,
       headers,
       body: JSON.stringify({
-        actor: input.actor,
         ...input.payload,
+        actor: input.actor,
       }),
     });
 
@@ -253,6 +253,8 @@ export class KordenaBillingConnector {
         {
           ...init,
           headers,
+          redirect: "error",
+          cache: "no-store",
           signal: controller.signal,
         },
       );

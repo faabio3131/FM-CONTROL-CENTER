@@ -154,11 +154,21 @@ export class IronBillingLedgerMaterializer {
         ...creditOrders.map(x=>({...x,ledger:"ai_credit" as const})),
       ];
       if(valid.length){
-        const current=valid.filter(x=>x.createdAt>=month&&x.createdAt<nextMonth);
-        const minor=current.reduce((sum,x)=>sum+BigInt(x.amountMinor),0n);
-        const gross=(minor/100n).toString()+"."+(minor%100n).toString().padStart(2,"0");
-        await write("billing.gross_billed",gross,"currency",[digest(current),...current.slice(0,8).map(x=>x.id)],{start:month,end:nextMonth});
-        materialized++;
+        // Reconcile the closed previous month from the same canonical snapshot
+        // as the open month. Preserve the versioned UTC metric contract and
+        // never attribute late records to a different issuance month.
+        const previousMonth = new Date(Date.UTC(asOf.getUTCFullYear(),asOf.getUTCMonth()-1,1));
+        const periods = [{start:previousMonth,end:month},{start:month,end:nextMonth}];
+        for(const period of periods){
+          const current=valid.filter(x=>x.createdAt>=period.start&&x.createdAt<period.end);
+          // No observed prior-month invoices is not evidence of a zero
+          // historical metric. Leave any existing historical row untouched.
+          if(period.start===previousMonth&&!current.length)continue;
+          const minor=current.reduce((sum,x)=>sum+BigInt(x.amountMinor),0n);
+          const gross=(minor/100n).toString()+"."+(minor%100n).toString().padStart(2,"0");
+          await write("billing.gross_billed",gross,"currency",[digest(current),...current.slice(0,8).map(x=>x.id)],period);
+          materialized++;
+        }
       }
       return { materialized };
     },{isolationLevel:"read committed"});

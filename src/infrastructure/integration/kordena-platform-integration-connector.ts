@@ -291,7 +291,7 @@ export class KordenaPlatformIntegrationConnector {
     try {
       const response = await this.fetcher(
         `${sourceBaseUrl(source, this.allowedOrigins())}${path}`,
-        { ...init, headers, signal: controller.signal },
+        { ...init, headers, redirect: "error", cache: "no-store", signal: controller.signal },
       );
       const body = (await response.json().catch(() => null)) as unknown;
       if (!response.ok) {

@@ -413,3 +413,9 @@ O verificador CLI de Start→Growth aceita somente cobrança integral na janela 
 - 13/12/2026 — D-03 IRON snapshot: consumidor usa paginação coordenada, valida continuidade, escopo, autoridade, totais, duplicidade, ciclos e limites. Não publica resultado parcial; aceita legado completo somente na primeira resposta. Cobertura cross-page não é snapshot atômico. Regressões escritas; CI, PG e interoperabilidade pendentes. Sem deploy.
 
 - 13/12/2026 — INFRA-04: avaliação de migração do scheduler concluída em docs/IRON_INFRA04_WORKER_SCHEDULER_ADR.md. Mantém fonte única atual; mudança física só com inventário, teste, cutover e rollback governados. Sem alterar ambiente real.
+
+
+### IRON residual cross-product boundary — CC-004/005
+- CC-004-F3: CURRENT renewal and reactivation finish paths recheck eligible/eligibility and exact delivery target after ACK; retain UNKNOWN + deduplicated compensation risk when financial proof no longer holds. No replay of acknowledged mutation.
+- CC-005-F1/F2: Kordena connectors fail on redirects, disable cache, and preserve the canonical actor over arbitrary payload. Regression assertions cover all three transport boundaries and forged actor.
+- CC-005-F3.3: previous closed UTC month is recomputed under the same ledger projection lock; preserve F11 versioned UTC period semantics rather than silently introducing BRT into existing metrics. PostgreSQL regression checks both periods. No provider or production activation.

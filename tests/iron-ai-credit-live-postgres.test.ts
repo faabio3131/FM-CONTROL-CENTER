@@ -28,7 +28,7 @@ describe("IRON paid AI credits V1 real isolated PostgreSQL, no external Cakto", 
       [tenant,productId]);
     const metricScope={tenantId:tenant,productId,sourceId:source.rows[0].id,mappingVersion:"iron-commercial-v1"};
     const metric=new IronBillingLedgerMaterializer({FMCC_IRON_BILLING_TENANT_ID:tenant,FMCC_IRON_PRODUCT_ID:productId});
-    const metrics=async()=>Object.fromEntries((await pool.query("SELECT metric_id,value FROM fmcc_metric_value WHERE tenant_id=$1 AND product_id=$2",[tenant,productId])).rows.map(x=>[x.metric_id,x.value]));
+    const metrics=async()=>Object.fromEntries((await pool.query("SELECT metric_id,value FROM fmcc_metric_value WHERE tenant_id=$1 AND product_id=$2 AND (period_start IS NULL OR period_start=date_trunc('month',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')",[tenant,productId])).rows.map(x=>[x.metric_id,x.value]));
     const customer=await pool.query<{id:string}>(
       "INSERT INTO fmcc_billing_customer(tenant_id,external_customer_id) VALUES($1,$2) RETURNING id",
       [tenant,"credit-ci-"+randomUUID()],
@@ -155,6 +155,8 @@ describe("IRON paid AI credits V1 real isolated PostgreSQL, no external Cakto", 
     await pool.query("INSERT INTO fmcc_billing_invoice(tenant_id,product_id,customer_id,subscription_id,gateway_account_id,amount_minor,status) SELECT tenant_id,product_id,customer_id,id,$2,14700,'pending' FROM fmcc_billing_subscription WHERE tenant_id=$1",[tenant,gatewayId]);
     await Promise.all([metric.materialize(metricScope),metric.materialize(metricScope)]);
     expect(await metrics()).toEqual({"subscription.active.count":"0","billing.gross_billed":"166.90"});
+    const closedMonth=await pool.query("SELECT value FROM fmcc_metric_value WHERE tenant_id=$1 AND product_id=$2 AND metric_id=\'billing.gross_billed\' AND period_start=(date_trunc(\'month\',now() AT TIME ZONE \'UTC\')-interval \'1 month\') AT TIME ZONE \'UTC\'",[tenant,productId]);
+    expect(closedMonth.rows).toEqual([{value:"19.90"}]);
     expect(await metric.materialize({...metricScope,tenantId:tenant+"-foreign"})).toEqual({materialized:0});
     const blocked=await pool.query<{id:string}>(
       "UPDATE fmcc_iron_ai_credit_outbox SET status='blocked',attempts=12 WHERE order_id=$1 AND event_type='REVOKE' RETURNING id",[orderId]);

@@ -77,6 +77,8 @@ describe("KCA-12 Kordena commercial connector", () => {
   it("pulls canonical facts with server-side secret and provenance-ready timestamps", async () => {
     const calls: { url: string; authorization: string | null }[] = [];
     const fetcher: typeof fetch = async (input, init) => {
+      expect(init?.redirect).toBe("error");
+      expect(init?.cache).toBe("no-store");
       const headers = new Headers(init?.headers);
       calls.push({
         url: String(input),
