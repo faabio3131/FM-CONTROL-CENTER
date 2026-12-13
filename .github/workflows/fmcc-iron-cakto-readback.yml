@@ -26,7 +26,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$FMCC_CAKTO_READBACK_ENABLED" != "true" ]]; then
+          if [[ "$FMCC_CAKTO_READBACK_ENABLED" != "true" && "$FMCC_CAKTO_READBACK_ENABLED" != "false" ]]; then
+            echo "::error::IRON worker activation must be explicitly true or false; no operation executed."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          if [[ "$FMCC_CAKTO_READBACK_ENABLED" == "false" ]]; then
             echo "::notice::Cakto READ worker remains disabled until the verified production seller, offers, signed webhook and IRON bindings are configured."
             echo "ready=false" >> "$GITHUB_OUTPUT"
             exit 0
