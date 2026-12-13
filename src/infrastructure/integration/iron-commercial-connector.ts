@@ -410,9 +410,9 @@ export class IronCommercialConnector implements Connector {
       "customers", "active_customers", "active_trials", "active_subscriptions",
       "suspended_subscriptions", "canceled_subscriptions",
     ] as const;
-    const fail = (code = "integration.iron_snapshot_contract_invalid"): never => {
+    function fail(code = "integration.iron_snapshot_contract_invalid"): never {
       throw new IronCommercialConnectorError(code);
-    };
+    }
     const coverageKey = (coverage: Readonly<Record<string, string>>) =>
       JSON.stringify(Object.entries(coverage).sort(([a], [b]) => a.localeCompare(b)));
     type PageMeta = {
