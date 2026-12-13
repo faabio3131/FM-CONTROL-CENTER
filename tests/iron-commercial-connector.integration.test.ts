@@ -59,7 +59,7 @@ describe("IRON commercial connector", () => {
     expect(result.facts).toHaveLength(1);
     expect(result.facts[0]?.factType).toBe("iron.tenant");
     expect(fetcher).toHaveBeenCalledWith(
-      "https://iron.example.test/api/v1/control-plane/fmcc/snapshot",
+      "https://iron.example.test/api/v1/control-plane/fmcc/snapshot?limit=50",
       expect.objectContaining({
         headers: expect.any(Headers),
       }),
@@ -137,4 +137,75 @@ describe("IRON commercial connector", () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
+});
+
+describe("D-03 IRON snapshot pagination", () => {
+  const anchor = "2026-12-13T00:00:00.000Z";
+  function page(offset: number, count: number, next: string | null) {
+    const customers = Array.from({ length: count }, (_, i) => ({
+      tenant_id: "gym-" + (offset + i), active: true,
+    }));
+    return {
+      schema_version: "iron.fmcc.commercial.v1",
+      product_code: "IRON_FIT_CORE",
+      as_of: anchor,
+      customers,
+      trials: [],
+      subscriptions: [],
+      entitlements: [],
+      onboarding: [],
+      billing_transactions: [],
+      summary: {
+        customers: count, active_customers: count, active_trials: 0,
+        active_subscriptions: 0, suspended_subscriptions: 0, canceled_subscriptions: 0,
+      },
+      facts: customers.map(row => ({
+        external_id: "tenant:" + row.tenant_id,
+        fact_type: "iron.tenant", payload: row, source_timestamp: anchor,
+      })),
+      coverage: { billing_transactions: "FM_COMMAND_AUTHORITY" },
+      page: { limit: 50, next_cursor: next, consistency: "PER_PAGE_REPEATABLE_READ", summary_scope: "PAGE" },
+    };
+  }
+  function connectorFor(pages: unknown[]) {
+    const fetcher = vi.fn(async () => {
+      if (!pages.length) return new Response("{}", { status: 503 });
+      return new Response(JSON.stringify(pages.shift()), { status: 200 });
+    });
+    const connector = new IronCommercialConnector(
+      () => "x".repeat(40), fetcher as typeof fetch,
+      () => ["https://iron.example.test"], () => "fm-tenant",
+    );
+    return { connector, fetcher };
+  }
+
+  it("returns a complete aggregate only after the terminal page", async () => {
+    const { connector, fetcher } = connectorFor([page(0, 50, "next_1"), page(50, 3, null)]);
+    const snapshot = await connector.snapshot(context, source);
+    expect(snapshot.customers).toHaveLength(53);
+    expect(snapshot.facts).toHaveLength(53);
+    expect(snapshot.summary.customers).toBe(53);
+    expect(snapshot.summary.active_customers).toBe(53);
+    expect(snapshot.as_of).toBe(anchor);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenLastCalledWith(
+      "https://iron.example.test/api/v1/control-plane/fmcc/snapshot?limit=50&cursor=next_1",
+      expect.objectContaining({ headers: expect.any(Headers) }),
+    );
+  });
+
+  it("rejects a repeated cursor, duplicate tenant, changed anchor or missing page", async () => {
+    const cases = [
+      [page(0, 50, "next"), page(50, 50, "next")],
+      [page(0, 50, "next"), page(49, 1, null)],
+      [page(0, 50, "next"), { ...page(50, 1, null), as_of: "2026-12-14T00:00:00.000Z" }],
+      [page(0, 50, "next"), { ...page(50, 1, null), page: undefined }],
+      [page(0, 50, "next")],
+      [{ ...page(0, 1, null), trials: [{ tenant_id: "other" }] }],
+      [{ ...page(0, 1, null), summary: { ...page(0, 1, null).summary, customers: 2 } }],
+    ];
+    for (const pages of cases) {
+      await expect(connectorFor(pages).connector.pull(context, source)).rejects.toThrow(/integration\.iron_snapshot/);
+    }
+  });
 });
