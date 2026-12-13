@@ -397,34 +397,148 @@ export class IronCommercialConnector implements Connector {
     context: ConnectorContext,
     source: SourceDefinition,
   ): Promise<IronCommercialSnapshot> {
-    const response = await this.request(context, source, "/api/v1/control-plane/fmcc/snapshot");
-    if (!response.ok) {
-      throw new IronCommercialConnectorError("integration.iron_snapshot_unavailable");
+    const path = "/api/v1/control-plane/fmcc/snapshot";
+    const pageLimit = 50;
+    const maxPages = 100;
+    const maxRows = 100_000;
+    const deadline = Date.now() + 120_000;
+    const collectionKeys = [
+      "customers", "trials", "subscriptions", "entitlements", "onboarding",
+      "billing_transactions", "facts",
+    ] as const;
+    const expectedSummary = [
+      "customers", "active_customers", "active_trials", "active_subscriptions",
+      "suspended_subscriptions", "canceled_subscriptions",
+    ] as const;
+    const fail = (code = "integration.iron_snapshot_contract_invalid"): never => {
+      throw new IronCommercialConnectorError(code);
+    };
+    const coverageKey = (coverage: Readonly<Record<string, string>>) =>
+      JSON.stringify(Object.entries(coverage).sort(([a], [b]) => a.localeCompare(b)));
+    type PageMeta = {
+      limit: number;
+      next_cursor: string | null;
+      consistency: "PER_PAGE_REPEATABLE_READ";
+      summary_scope: "PAGE";
+    };
+    type Page = IronCommercialSnapshot & { page?: PageMeta };
+    let cursor: string | null = null;
+    let first: Page | undefined;
+    let totalRows = 0;
+    const seenCursors = new Set<string>();
+    const seenTenants = new Set<string>();
+    const seenFacts = new Set<string>();
+    const combined = {
+      customers: [] as Record<string, unknown>[],
+      trials: [] as Record<string, unknown>[],
+      subscriptions: [] as Record<string, unknown>[],
+      entitlements: [] as Record<string, unknown>[],
+      onboarding: [] as Record<string, unknown>[],
+      billing_transactions: [] as Record<string, unknown>[],
+      facts: [] as IronCommercialSnapshot["facts"][number][],
+    };
+    const summary: Record<string, number> = Object.fromEntries(expectedSummary.map(key => [key, 0]));
+
+    for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) fail("integration.iron_snapshot_timeout");
+      const query = "?limit=" + pageLimit + (cursor === null ? "" : "&cursor=" + encodeURIComponent(cursor));
+      const response = await this.request(
+        { ...context, timeoutMs: Math.min(context.timeoutMs, remaining) }, source, path + query,
+      );
+      if (!response.ok) fail("integration.iron_snapshot_unavailable");
+      const raw: unknown = await response.json();
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) fail();
+      const body = raw as Page;
+      if (body.schema_version !== "iron.fmcc.commercial.v1" ||
+          body.product_code !== "IRON_FIT_CORE" ||
+          typeof body.as_of !== "string" || Number.isNaN(Date.parse(body.as_of)) ||
+          collectionKeys.some(key => !Array.isArray(body[key])) ||
+          !body.summary || typeof body.summary !== "object" || Array.isArray(body.summary) ||
+          !body.coverage || typeof body.coverage !== "object" || Array.isArray(body.coverage)) fail();
+
+      // An old IRON server ignores the query parameters and returns the entire
+      // v1 snapshot. Accept it only as the first response, never halfway through
+      // a paginated traversal. No partial results are persisted on failure.
+      if (body.page === undefined) {
+        if (pageIndex !== 0) fail("integration.iron_snapshot_pagination_lost");
+        if (collectionKeys.reduce((n, key) => n + body[key].length, 0) > maxRows) {
+          fail("integration.iron_snapshot_limit_exceeded");
+        }
+        return body;
+      }
+
+      const meta = body.page;
+      if (!meta || meta.limit !== pageLimit ||
+          meta.consistency !== "PER_PAGE_REPEATABLE_READ" || meta.summary_scope !== "PAGE" ||
+          !(meta.next_cursor === null || typeof meta.next_cursor === "string" &&
+            /^[A-Za-z0-9_-]{1,512}$/.test(meta.next_cursor)) ||
+          body.customers.length > pageLimit ||
+          (meta.next_cursor !== null && body.customers.length !== pageLimit) ||
+          body.billing_transactions.length !== 0 ||
+          body.coverage.billing_transactions !== "FM_COMMAND_AUTHORITY") fail();
+      if (first && (body.as_of !== first.as_of || coverageKey(body.coverage) !== coverageKey(first.coverage))) {
+        fail("integration.iron_snapshot_pagination_changed");
+      }
+      first ??= body;
+      const pageTenants = new Set<string>();
+      for (const row of body.customers) {
+        const id = row?.tenant_id;
+        if (typeof id !== "string" || !id || seenTenants.has(id) || pageTenants.has(id)) {
+          fail("integration.iron_snapshot_duplicate_tenant");
+        }
+        pageTenants.add(id);
+        seenTenants.add(id);
+      }
+      for (const key of ["trials", "subscriptions", "entitlements", "onboarding"] as const) {
+        if (body[key].some(row => typeof row?.tenant_id !== "string" || !pageTenants.has(row.tenant_id))) {
+          fail("integration.iron_snapshot_tenant_mismatch");
+        }
+      }
+      for (const rawFact of body.facts) {
+        const fact = connectorFact(rawFact);
+        if (seenFacts.has(fact.externalId) || typeof fact.payload.tenant_id !== "string" ||
+            !pageTenants.has(fact.payload.tenant_id)) fail("integration.iron_snapshot_fact_mismatch");
+        seenFacts.add(fact.externalId);
+      }
+      const computed: Record<string, number> = {
+        customers: body.customers.length,
+        active_customers: body.customers.filter(row => row.active === true).length,
+        active_trials: body.trials.filter(row => row.status === "active").length,
+        active_subscriptions: body.subscriptions.filter(row => row.status === "ACTIVE").length,
+        suspended_subscriptions: body.subscriptions.filter(row => row.status === "SUSPENDED").length,
+        canceled_subscriptions: body.subscriptions.filter(row => row.status === "CANCELED").length,
+      };
+      if (Object.keys(body.summary).length !== expectedSummary.length ||
+          expectedSummary.some(key => body.summary[key] !== computed[key])) fail("integration.iron_snapshot_summary_mismatch");
+
+      totalRows += collectionKeys.reduce((n, key) => n + body[key].length, 0);
+      if (totalRows > maxRows) fail("integration.iron_snapshot_limit_exceeded");
+      combined.customers.push(...body.customers);
+      combined.trials.push(...body.trials);
+      combined.subscriptions.push(...body.subscriptions);
+      combined.entitlements.push(...body.entitlements);
+      combined.onboarding.push(...body.onboarding);
+      combined.facts.push(...body.facts);
+      for (const key of expectedSummary) summary[key] += computed[key];
+
+      if (meta.next_cursor === null) {
+        // Keep the established connector return shape. The as_of value is the
+        // traversal anchor, not a claim of cross-page atomicity.
+        return {
+          schema_version: "iron.fmcc.commercial.v1",
+          product_code: "IRON_FIT_CORE",
+          as_of: first.as_of,
+          ...combined,
+          summary,
+          coverage: first.coverage,
+        };
+      }
+      if (seenCursors.has(meta.next_cursor)) fail("integration.iron_snapshot_cursor_cycle");
+      seenCursors.add(meta.next_cursor);
+      cursor = meta.next_cursor;
     }
-    const body = (await response.json()) as Partial<IronCommercialSnapshot>;
-    const collections = [
-      body.customers,
-      body.trials,
-      body.subscriptions,
-      body.entitlements,
-      body.onboarding,
-      body.billing_transactions,
-      body.facts,
-    ];
-    if (
-      body.schema_version !== "iron.fmcc.commercial.v1" ||
-      body.product_code !== "IRON_FIT_CORE" ||
-      typeof body.as_of !== "string" ||
-      Number.isNaN(new Date(body.as_of).getTime()) ||
-      collections.some((item) => !Array.isArray(item)) ||
-      !body.summary ||
-      typeof body.summary !== "object" ||
-      !body.coverage ||
-      typeof body.coverage !== "object"
-    ) {
-      throw new IronCommercialConnectorError("integration.iron_snapshot_contract_invalid");
-    }
-    return body as IronCommercialSnapshot;
+    return fail("integration.iron_snapshot_limit_exceeded");
   }
 
   async publishedPlanVersions(
