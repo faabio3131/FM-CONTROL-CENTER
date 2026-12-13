@@ -42,7 +42,7 @@ describe("INFRA-04: worker configuration cannot silently pass", () => {
           const output = join(dir, "output");
           rmSync(output, { force: true });
           const result = spawnSync("bash", ["-c", gate(name)], {
-            env: { PATH: process.env.PATH, GITHUB_OUTPUT: output, [url]: "", [secret]: "", ...(flag ? { [flag]: "" } : {}), ...values },
+            env: { PATH: process.env.PATH, GITHUB_OUTPUT: output, [url]: "", [secret]: "", ...(flag ? { [flag]: "" } : {}), ...values, NODE_ENV: "test" },
             encoding: "utf8",
           });
           expect(result.error).toBeUndefined();

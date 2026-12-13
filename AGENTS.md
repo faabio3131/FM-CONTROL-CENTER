@@ -419,3 +419,5 @@ O verificador CLI de Start→Growth aceita somente cobrança integral na janela 
 - CC-004-F3: CURRENT renewal and reactivation finish paths recheck eligible/eligibility and exact delivery target after ACK; retain UNKNOWN + deduplicated compensation risk when financial proof no longer holds. No replay of acknowledged mutation.
 - CC-005-F1/F2: Kordena connectors fail on redirects, disable cache, and preserve the canonical actor over arbitrary payload. Regression assertions cover all three transport boundaries and forged actor.
 - CC-005-F3.3: previous closed UTC month is recomputed under the same ledger projection lock; preserve F11 versioned UTC period semantics rather than silently introducing BRT into existing metrics. PostgreSQL regression checks both periods. No provider or production activation.
+
+- 13/12/2026 — CIs #731/#1617/#888 falharam no mesmo TS2769 do fixture INFRA-04: ProcessEnv requer NODE_ENV. Fixture mantém allowlist de variáveis sintéticas e explicita NODE_ENV=test, sem importar secrets ou mudar gates. Reteste integral obrigatório.
