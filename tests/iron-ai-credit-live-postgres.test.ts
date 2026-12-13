@@ -118,6 +118,18 @@ describe("IRON paid AI credits V1 real isolated PostgreSQL, no external Cakto", 
     const original=(await pool.query<{subscription_id:string}>("SELECT subscription_id FROM fmcc_iron_ai_credit_order WHERE id=$1",[orderId])).rows[0].subscription_id;
     await pool.query("UPDATE fmcc_billing_subscription SET status='cancelled' WHERE id=$1",[original]);
     const successor=(await pool.query<{id:string}>("INSERT INTO fmcc_billing_subscription(tenant_id,product_id,customer_id,plan_code,status,paid_through,supersedes_subscription_id) VALUES($1,$2,$3,'IRON_START_M_2026','active',now()+interval '30 days',$4) RETURNING id",[tenant,productId,customerId,original])).rows[0].id;
+    // CC-002-F1: owner recovery must preserve the original immutable order
+    // and use the unique active successor. Ambiguity must not requeue a grant.
+    const recoveryContext:TenantContext={tenantId:tenant,userId:"ci-owner",role:"owner",correlationId:"ci-grant-recovery"};
+    const blockedGrant=(await pool.query<{id:string}>(`UPDATE fmcc_iron_ai_credit_outbox
+      SET status='blocked',attempts=12 WHERE order_id=$1 AND event_type='GRANT' RETURNING id`,[orderId])).rows[0].id;
+    await pool.query("UPDATE fmcc_billing_subscription SET status='cancelled' WHERE id=$1",[successor]);
+    await expect(recoverBlockedIronAiCredit(recoveryContext,productId,blockedGrant)).rejects.toThrow("iron.credits_recovery_not_ready");
+    expect((await pool.query("SELECT status,attempts FROM fmcc_iron_ai_credit_outbox WHERE id=$1",[blockedGrant])).rows[0]).toEqual({status:"blocked",attempts:12});
+    await pool.query("UPDATE fmcc_billing_subscription SET status='active' WHERE id=$1",[successor]);
+    expect(await recoverBlockedIronAiCredit(recoveryContext,productId,blockedGrant)).toEqual({
+      status:"retry",outboxId:blockedGrant,previousAttempts:12,deliveryExecuted:false,
+    });
     const sent: Array<{url:string;body:unknown}>=[];
     const transport=(async(input:RequestInfo|URL,init?:RequestInit)=>{
       sent.push({url:String(input),body:JSON.parse(String(init?.body))});

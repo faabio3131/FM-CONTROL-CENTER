@@ -40,6 +40,9 @@ export async function recoverBlockedIronAiCredit(context:TenantContext, productI
       ) current_subscription ON q.event_type='GRANT' AND o.status='paid'
       WHERE q.id=${outboxId} AND q.status='blocked' AND q.claim_token IS NULL
         AND q.lease_until IS NULL AND o.tenant_id=${context.tenantId} AND o.product_id=${productId}
+      -- Two matches are sufficient to detect ambiguity without an unbounded
+      -- result or arbitrarily choosing a subscription. Keep the exact-one gate.
+      LIMIT 2
       FOR UPDATE OF q,o,s
     `);
     if(result.rows.length!==1) throw new Error("iron.credits_recovery_not_ready");
