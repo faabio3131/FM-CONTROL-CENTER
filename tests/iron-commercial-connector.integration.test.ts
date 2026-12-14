@@ -222,3 +222,48 @@ describe("D-03 IRON snapshot pagination", () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("B04 temporal observation contract", () => {
+  const anchor = "2026-12-13T00:00:00.000Z";
+  const first = "2026-12-13T00:00:01.000Z";
+  const second = "2026-12-13T00:00:02.000Z";
+  function page(offset: number, count: number, next: string | null, readAt?: unknown) {
+    const customers = Array.from({length: count}, (_, i) => ({tenant_id: "gym-" + (offset + i), active: true}));
+    return {
+      schema_version: "iron.fmcc.commercial.v1", product_code: "IRON_FIT_CORE", as_of: anchor,
+      customers, trials: [], subscriptions: [], entitlements: [], onboarding: [], billing_transactions: [],
+      summary: {customers: count, active_customers: count, active_trials: 0, active_subscriptions: 0,
+        suspended_subscriptions: 0, canceled_subscriptions: 0},
+      facts: customers.map(row => ({external_id: "tenant:" + row.tenant_id, fact_type: "iron.tenant",
+        payload: row, source_timestamp: anchor})),
+      coverage: {billing_transactions: "FM_COMMAND_AUTHORITY"},
+      page: {limit: 50, next_cursor: next, consistency: "PER_PAGE_REPEATABLE_READ", summary_scope: "PAGE",
+        ...(readAt === undefined ? {} : {read_at: readAt})},
+    };
+  }
+  function connectorFor(pages: unknown[]) {
+    const fetcher = vi.fn(async () => new Response(JSON.stringify(pages.shift()), {status: 200}));
+    return new IronCommercialConnector(() => "x".repeat(40), fetcher as typeof fetch,
+      () => ["https://iron.example.test"], () => "fm-tenant");
+  }
+  it("preserves cohort cursor and reports earliest/latest page observation without implying atomicity", async () => {
+    const result = await connectorFor([page(0, 50, "next", first), page(50, 1, null, second)]).snapshot(context, source);
+    expect(result.as_of).toBe(anchor);
+    expect(result.read_window).toEqual({earliest_read_at: first, latest_read_at: second, consistency: "PER_PAGE_REPEATABLE_READ"});
+    const legacy = await connectorFor([page(0, 1, null)]).snapshot(context, source);
+    expect(legacy.read_window).toBeUndefined();
+  });
+  it("rejects backward, malformed and missing observations instead of publishing a partial snapshot", async () => {
+    for (const bad of [null, 1, "invalid", "2026-12-12T23:59:59.000Z"]) {
+      await expect(connectorFor([page(0, 1, null, bad)]).snapshot(context, source))
+        .rejects.toThrow("integration.iron_snapshot_read_at_invalid");
+    }
+    await expect(connectorFor([page(0, 50, "next", second), page(50, 1, null, first)]).snapshot(context, source))
+      .rejects.toThrow("integration.iron_snapshot_read_at_invalid");
+    for (const pages of [[page(0, 50, "next", first), page(50, 1, null)],
+      [page(0, 50, "next"), page(50, 1, null, second)]]) {
+      await expect(connectorFor(pages).snapshot(context, source))
+        .rejects.toThrow("integration.iron_snapshot_read_window_changed");
+    }
+  });
+});

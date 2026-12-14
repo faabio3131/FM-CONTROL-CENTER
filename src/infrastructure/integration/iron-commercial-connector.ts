@@ -19,7 +19,14 @@ export type IronControlTenantResolver = () => string | undefined;
 export interface IronCommercialSnapshot {
   readonly schema_version: "iron.fmcc.commercial.v1";
   readonly product_code: "IRON_FIT_CORE";
+  /** Stable cohort/traversal anchor, not a global database snapshot. */
   readonly as_of: string;
+  /** Present only when every paginated response provides a verified read_at. */
+  readonly read_window?: {
+    readonly earliest_read_at: string;
+    readonly latest_read_at: string;
+    readonly consistency: "PER_PAGE_REPEATABLE_READ";
+  };
   readonly customers: readonly Record<string, unknown>[];
   readonly trials: readonly Record<string, unknown>[];
   readonly subscriptions: readonly Record<string, unknown>[];
@@ -419,11 +426,15 @@ export class IronCommercialConnector implements Connector {
       limit: number;
       next_cursor: string | null;
       consistency: "PER_PAGE_REPEATABLE_READ";
+      read_at?: string;
       summary_scope: "PAGE";
     };
     type Page = IronCommercialSnapshot & { page?: PageMeta };
     let cursor: string | null = null;
     let first: Page | undefined;
+    let readMode: "legacy" | "timed" | undefined;
+    let firstReadAt: string | undefined;
+    let lastReadAt: string | undefined;
     let totalRows = 0;
     const seenCursors = new Set<string>();
     const seenTenants = new Set<string>();
@@ -481,6 +492,23 @@ export class IronCommercialConnector implements Connector {
         fail("integration.iron_snapshot_pagination_changed");
       }
       first ??= body;
+      // The time contract is additive for rollout. A traversal may be wholly
+      // legacy or wholly timed, never a mix that claims false freshness.
+      const mode = meta.read_at === undefined ? "legacy" : "timed";
+      if (readMode && readMode !== mode) fail("integration.iron_snapshot_read_window_changed");
+      readMode = mode;
+      if (mode === "timed") {
+        const rawReadAt = meta.read_at;
+        if (typeof rawReadAt !== "string") fail("integration.iron_snapshot_read_at_invalid");
+        const readAt = Date.parse(rawReadAt);
+        const anchor = Date.parse(body.as_of);
+        if (!Number.isFinite(readAt) || new Date(readAt).toISOString() !== rawReadAt ||
+            readAt < anchor || (lastReadAt && readAt < Date.parse(lastReadAt))) {
+          fail("integration.iron_snapshot_read_at_invalid");
+        }
+        firstReadAt ??= rawReadAt;
+        lastReadAt = rawReadAt;
+      }
       const pageTenants = new Set<string>();
       for (const row of body.customers) {
         const id = row?.tenant_id;
@@ -529,6 +557,11 @@ export class IronCommercialConnector implements Connector {
           schema_version: "iron.fmcc.commercial.v1",
           product_code: "IRON_FIT_CORE",
           as_of: first.as_of,
+          ...(firstReadAt && lastReadAt ? { read_window: {
+            earliest_read_at: firstReadAt,
+            latest_read_at: lastReadAt,
+            consistency: "PER_PAGE_REPEATABLE_READ" as const,
+          } } : {}),
           ...combined,
           summary,
           coverage: first.coverage,
