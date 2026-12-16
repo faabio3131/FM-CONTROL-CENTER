@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { expect, it } from "vitest";
 
-it("runs the offline plan change and settlement evidence specifications on Node 24", () => {
+it("runs historical sandbox regressions and the separate canonical rule #317 evidence checks on Node 24", () => {
   const result = execFileSync(process.execPath, [
     "--test", "--test-reporter=tap",
     "scripts/test-iron-expiry-simulator.mjs", "scripts/test-iron-plan-change.mjs", "scripts/verify-iron-plan-change.test.mjs",

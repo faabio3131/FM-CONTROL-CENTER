@@ -56,7 +56,8 @@ export class CaktoIronReadbackInbox {
     // Scope all recovery, leases and claims to the configured product.
     const exhausted=await pool.query(`UPDATE fmcc_iron_cakto_readback_inbox SET status='blocked',
       lease_until=NULL,claim_token=NULL,last_error_code='cakto.readback_attempts_exhausted',updated_at=now()
-      WHERE tenant_id=$1 AND product_id=$2 AND attempts>=12 AND status='processing' AND lease_until<now()`,[this.tenant,this.product]);
+      WHERE tenant_id=$1 AND product_id=$2 AND attempts>=12 AND
+        (status IN ('pending','retry') OR (status='processing' AND lease_until<=now()))`,[this.tenant,this.product]);
     if(exhausted.rowCount)return "blocked";
     const claim=await pool.query<Job>(`
       UPDATE fmcc_iron_cakto_readback_inbox SET status='processing',attempts=attempts+1,
@@ -93,15 +94,17 @@ export class CaktoIronReadbackInbox {
       state=outcome;
     }catch(e){
       const message=e instanceof Error?e.message:"";
-      code=/^cakto\.readback_(binding_invalid|timestamp_invalid|not_confirmed|unavailable|unmatched|busy|lease_lost)$/.test(message)?
+      code=/^cakto\.readback_(binding_invalid|timestamp_invalid|not_confirmed|unavailable|unmatched|busy|lease_lost|upgrade_authority_changed|paid_cancelled_review|payment_conflict)$/.test(message)?
         message:"cakto.readback_processing_failed";
-      state=job.attempts>=12||code==="cakto.readback_binding_invalid"?"blocked":"retry";
+      state=job.attempts>=12||["cakto.readback_binding_invalid","cakto.readback_upgrade_authority_changed",
+        "cakto.readback_paid_cancelled_review","cakto.readback_payment_conflict"].includes(code)?"blocked":"retry";
     }
     try{
     const result=await client.query(`UPDATE fmcc_iron_cakto_readback_inbox SET status=$3,
       claim_token=NULL,lease_until=NULL,last_error_code=$4,
       available_at=now()+make_interval(secs=>$5),updated_at=now()
-      WHERE id=$1 AND claim_token=$2 AND status='processing' AND tenant_id=$6 AND product_id=$7`,
+      WHERE id=$1 AND claim_token=$2 AND status='processing' AND lease_until>now()
+        AND tenant_id=$6 AND product_id=$7`,
       [job.id,job.claim_token,state,code,Math.min(3600,30*2**Math.min(job.attempts,7)),this.tenant,this.product]);
     return result.rowCount===1?state:"retry";
     }finally{

@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { IronCommerceProvisioning, verifyIronCommerceBearer } from "@/application/billing/iron-commerce-provisioning";
 import { pool } from "@/infrastructure/db/client";
 import { BodyTooLargeError, readLimitedBody } from "@/infrastructure/http/read-limited-body";
+import { ironDifferenceSandboxEnabled } from "@/config/iron-difference-sandbox";
 
 export const dynamic = "force-dynamic";
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -24,7 +25,7 @@ export async function POST(request: Request) {
   // cycle through the regular Cakto checkout of the higher plan, inside the
   // window before renewal. The difference-payment flow below has no live Cakto
   // adapter; it runs only in the disposable sandbox and never persists otherwise.
-  if (process.env.FMCC_IRON_DIFFERENCE_CHANGE_SANDBOX !== "true")
+  if (!ironDifferenceSandboxEnabled())
     return NextResponse.json({ error: "iron.change_at_renewal_checkout" }, { status: 409, headers });
   try {
     const result = await new IronCommerceProvisioning().current({ gymId, expectedSubscriptionId, targetPlanCode });
@@ -49,7 +50,7 @@ export async function POST(request: Request) {
       INSERT INTO fmcc_iron_plan_change_request
         (tenant_id,product_id,gym_id,source_subscription_id,requested_by,target_plan,renewal_at,terms_hash,quote)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-      ON CONFLICT (tenant_id,product_id,gym_id,source_subscription_id,renewal_at)
+      ON CONFLICT (tenant_id,product_id,gym_id,source_subscription_id,renewal_at) WHERE status <> 'expired'
       DO UPDATE SET terms_hash=EXCLUDED.terms_hash
       WHERE fmcc_iron_plan_change_request.terms_hash=EXCLUDED.terms_hash
       RETURNING id,status`, [tenant, product, gymId, expectedSubscriptionId, actorId, targetPlanCode,

@@ -471,7 +471,16 @@ describe("C06 commercial dispatcher: one-shot, signed snapshot and no false ACK"
       const cmd=await makePending();
       if(mismatch==="missing")await pool.query("DELETE FROM fmcc_billing_provider_payment WHERE invoice_id=$1",[cmd.invoiceId]);
       if(mismatch==="payment")await pool.query("UPDATE fmcc_billing_provider_payment SET external_payment_id=$1 WHERE invoice_id=$2",["unrelated-"+randomUUID(),cmd.invoiceId]);
-      if(mismatch==="gateway")await pool.query("UPDATE fmcc_billing_provider_payment SET gateway_account_id=$1 WHERE invoice_id=$2",[otherGateway,cmd.invoiceId]);
+      if(mismatch==="gateway"){
+        // The inconsistent row is no longer representable after 0030.
+        // Assert the database denies the mutation and preserves the pending intent.
+        const before=(await pool.query("SELECT gateway_account_id FROM fmcc_billing_provider_payment WHERE invoice_id=$1",[cmd.invoiceId])).rows;
+        await expect(pool.query("UPDATE fmcc_billing_provider_payment SET gateway_account_id=$1 WHERE invoice_id=$2",[otherGateway,cmd.invoiceId]))
+          .rejects.toMatchObject({code:"23503",constraint:"fmcc_billing_payment_invoice_gateway_fk"});
+        expect((await pool.query("SELECT gateway_account_id FROM fmcc_billing_provider_payment WHERE invoice_id=$1",[cmd.invoiceId])).rows).toEqual(before);
+        expect((await pool.query("SELECT state FROM fmcc_vende_lifecycle_command WHERE id=$1",[cmd.id])).rows[0].state).toBe("pending");
+        continue;
+      }
       if(mismatch==="latest")await pool.query(
         "INSERT INTO fmcc_vende_payment_attestation(tenant_id,invoice_id,external_payment_ref,outcome,verified_at,source_ref) VALUES ($1,$2,$3,'unpaid_verified',$4,'latest-unrelated-proof')",
         [tenant,cmd.invoiceId,"unrelated-"+randomUUID(),new Date()],

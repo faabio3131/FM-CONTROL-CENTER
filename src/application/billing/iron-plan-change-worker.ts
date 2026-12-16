@@ -1,3 +1,4 @@
+import { assertIronDifferenceSandboxScope } from "@/config/iron-difference-sandbox";
 import { differenceInvoice } from "@/infrastructure/billing/iron-plan-change-invoice";
 import { postPlanChange, type ConfirmedRenewal } from "@/infrastructure/billing/iron-plan-change-ledger";
 import type { Pool } from "pg";
@@ -7,6 +8,8 @@ import { advanceIronPlanChange, type IronPlanChangePorts, type PlanChange } from
 // allows another worker to reconcile it with the same provider idempotency key.
 export async function processDueIronPlanChange(db: Pool, scope: {tenantId:string;productId:string},
   ports: Omit<IronPlanChangePorts,"differenceInvoice"> & Partial<Pick<IronPlanChangePorts,"differenceInvoice">>, now: Date = new Date()) {
+  assertIronDifferenceSandboxScope(scope);
+  if(db.options.connectionString!==process.env.DATABASE_URL)throw Error("iron.change_sandbox_configuration");
   const args = [scope.tenantId,scope.productId,now];
   const claim = await db.query(`
     WITH candidate AS (

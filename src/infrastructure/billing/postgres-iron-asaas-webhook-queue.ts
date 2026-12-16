@@ -12,6 +12,28 @@ export class PostgresIronAsaasWebhookQueue {
 
   async claimOne(tenantId:string):Promise<ClaimedIronWebhook|null> {
     if (!tenantId || tenantId.length>128) throw new Error("billing.iron_webhook_scope_invalid");
+    // Recover exhausted abandoned claims before evaluating FIFO for the same invoice.
+    await this.database.query(`
+      WITH exhausted AS (
+        SELECT e.id FROM fmcc_billing_gateway_event e
+        JOIN fmcc_billing_gateway_account g ON g.tenant_id=e.tenant_id AND g.id=e.gateway_account_id
+        JOIN fmcc_billing_invoice i ON i.tenant_id=e.tenant_id
+          AND i.gateway_account_id=e.gateway_account_id
+          AND e.external_reference='fmcc-iron-' || i.id::text
+        JOIN fmcc_product_definition product ON product.tenant_id=i.tenant_id AND product.id=i.product_id
+        WHERE e.tenant_id=$1 AND product.slug='iron' AND product.status='active'
+          AND g.provider='asaas' AND g.environment='production'
+          AND g.secret_ref='env://FMCC_ASAAS_PRODUCTION_API_KEY'
+          AND e.event_type IN ('PAYMENT_RECEIVED','PAYMENT_REFUNDED')
+          AND e.attempts>=12
+          AND (e.status IN ('received','retry') OR
+            (e.status='processing' AND (e.lease_until IS NULL OR e.lease_until<=now())))
+        ORDER BY e.received_at,e.id LIMIT 100 FOR UPDATE OF e SKIP LOCKED
+      )
+      UPDATE fmcc_billing_gateway_event e SET status='blocked',claim_token=NULL,
+        lease_until=NULL,last_error_code='WEBHOOK_ATTEMPTS_EXHAUSTED',updated_at=now()
+      FROM exhausted WHERE e.id=exhausted.id AND e.tenant_id=$1
+    `,[tenantId]);
     const claimToken=randomUUID();
     const result=await this.database.query<{
       id:string;tenant_id:string;product_id:string;invoice_id:string;

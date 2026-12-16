@@ -61,6 +61,8 @@ describe("Command Kordena billing control", () => {
       () => "x".repeat(40),
       async (input, init) => {
         const url = String(input);
+        expect(init?.redirect).toBe("error");
+        expect(init?.cache).toBe("no-store");
         seen.push(url);
         expect(new Headers(init?.headers).get("authorization")).toBe(
           `Bearer ${"x".repeat(40)}`,
@@ -122,6 +124,7 @@ describe("Command Kordena billing control", () => {
         },
         action: "provider.create",
         payload: {
+          actor: { user_id: "forged", role: "admin" },
           provider_code: "MERCADO_PAGO_SUBSCRIPTIONS",
           display_name: "Conta principal",
           legal_entity_type: "individual",
@@ -138,6 +141,7 @@ describe("Command Kordena billing control", () => {
 
     expect(seenAuthorization).toBe(`Bearer ${"s".repeat(40)}`);
     expect(seenIdempotency).toBe("idem-billing-1");
+    expect(JSON.parse(seenBody).actor).toEqual({ user_id: "owner-1", role: "owner", step_up_at: "2026-10-03T00:00:00Z" });
     expect(seenBody).toContain('"legal_entity_type":"individual"');
     expect(seenBody).not.toContain("ssssssss");
   });

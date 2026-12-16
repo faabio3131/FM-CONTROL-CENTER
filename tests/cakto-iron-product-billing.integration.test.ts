@@ -157,8 +157,8 @@ describe("Cakto -> canonical IRON billing -> durable S2S (disposable PostgreSQL 
     await expect(receiptRepo.reserveIronReceipt({...receiptInput,requestId:randomUUID()})).rejects.toThrow("iron.receipt_unavailable");
     const currentRefund = notification("chargeback", order2, "refunded");
     expect(await billing.handleWebhook(currentRefund.headers, currentRefund.raw)).toBe("applied");
-    const suspended = await pool.query("SELECT status FROM fmcc_billing_subscription WHERE id=$1", [subscriptionId]);
-    expect(suspended.rows[0].status).toBe("past_due");
+    const suspended = await pool.query("SELECT status,paid_through FROM fmcc_billing_subscription WHERE id=$1", [subscriptionId]);
+    expect(suspended.rows[0]).toMatchObject({status:"past_due",paid_through:null});
     expect(await worker.processOne()).toBe("delivered");
     expect(called.some(x => x.init.method === "POST" && JSON.parse(x.init.body as string).entitlementStatus === "SUSPENDED")).toBe(true);
 
@@ -171,6 +171,46 @@ describe("Cakto -> canonical IRON billing -> durable S2S (disposable PostgreSQL 
     expect(foreign).toEqual({ subscription: null, invoices: [], historyTruncated: false, scheduleAnchor: null, caktoManagementAvailable: false });
     expect(history.caktoManagementAvailable).toBe(true);
     expect(history.scheduleAnchor).toMatchObject({ invoiceId, paymentId: order1, amountMinor: 26900, planCode: "IRON_PRO", interval: "month" });
+
+    // A paid recovered cycle is not anchored to a reversed future term. The
+    // first invoice is still a verified historical anchor, not new coverage.
+    const order3 = randomUUID();
+    const recovered = notification("subscription_late_recovered", order3, "paid");
+    expect(await billing.handleWebhook(recovered.headers, recovered.raw)).toBe("applied");
+    const recoveredAt = new Date(JSON.parse(recovered.raw).data.paidAt);
+    const { advanceIronPaidCycle } = await import("@/application/billing/cakto-iron-product-billing");
+    const recoveredState = await pool.query("SELECT status,paid_through FROM fmcc_billing_subscription WHERE id=$1", [subscriptionId]);
+    expect(recoveredState.rows[0]).toMatchObject({status:"active",paid_through:advanceIronPaidCycle(recoveredAt,"monthly")});
+    expect(await worker.processOne()).toBe("delivered");
+
+    // Cancellation was scheduled to the paid end; refund now shortens coverage
+    // and makes the existing cancellation immediately deliverable, never ACTIVE.
+    const cancellation = notification("subscription_canceled", order3, "canceled");
+    expect(await billing.handleWebhook(cancellation.headers, cancellation.raw)).toBe("applied");
+    const finalRefund = notification("refund", order3, "refunded");
+    expect(await billing.handleWebhook(finalRefund.headers, finalRefund.raw)).toBe("applied");
+    const finalState = await pool.query("SELECT status,paid_through FROM fmcc_billing_subscription WHERE id=$1", [subscriptionId]);
+    expect(finalState.rows[0]).toMatchObject({status:"cancelled",paid_through:null});
+    expect(await worker.processOne()).toBe("delivered");
+    expect(called.some(x=>x.init.method==="POST" && JSON.parse(x.init.body as string).entitlementStatus==="CANCELED")).toBe(true);
+    const finalSuspensions = await pool.query("SELECT count(*)::int AS n FROM fmcc_billing_iron_entitlement_outbox WHERE tenant_id=$1 AND event_type='LICENSE_SUSPEND'", [tenant]);
+    expect(finalSuspensions.rows[0].n).toBe(1);
+
+    // A valid paid order with a cancelled recurrence is retained for review;
+    // it cannot disappear as ignored or reactivate a terminal subscription.
+    const latePaidId=randomUUID();
+    const latePaid=notification("subscription_renewed",latePaidId,"paid");
+    const sid=String(readback.orders.get(latePaidId)!.subscription);
+    readback.subscriptions.set(sid,{...readback.subscriptions.get(sid)!,status:"canceled"});
+    const beforeReview=(await pool.query("SELECT count(*)::int n FROM fmcc_billing_iron_entitlement_outbox WHERE tenant_id=$1",[tenant])).rows[0].n;
+    expect(await inbox.accept("recurring",latePaid.headers,latePaid.raw)).toBe("queued");
+    expect(await inbox.processOne()).toBe("blocked");
+    expect((await pool.query("SELECT status,last_error_code FROM fmcc_iron_cakto_readback_inbox WHERE payment_id=$1",[latePaidId])).rows[0])
+      .toMatchObject({status:"blocked",last_error_code:"cakto.readback_paid_cancelled_review"});
+    expect((await pool.query("SELECT count(*)::int n FROM fmcc_billing_provider_payment WHERE tenant_id=$1 AND external_payment_id=$2",[tenant,latePaidId])).rows[0].n).toBe(0);
+    expect((await pool.query("SELECT count(*)::int n FROM fmcc_billing_iron_entitlement_outbox WHERE tenant_id=$1",[tenant])).rows[0].n).toBe(beforeReview);
+    expect((await pool.query("SELECT status,paid_through FROM fmcc_billing_subscription WHERE id=$1",[subscriptionId])).rows[0])
+      .toMatchObject({status:"cancelled",paid_through:null});
 
     const tampered = notification("purchase_approved", "order_forged", "paid");
     await expect(billing.handleWebhook(tampered.headers, tampered.raw.replace('"amount":269', '"amount":1'))).rejects.toThrow("webhook.signature_invalid");

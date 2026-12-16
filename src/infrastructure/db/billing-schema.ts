@@ -101,6 +101,13 @@ export const billingSubscriptions = pgTable("fmcc_billing_subscription", {
   foreignKey({ name: "fmcc_billing_sub_product_fk", columns: [t.tenantId,t.productId], foreignColumns: [productDefinitions.tenantId, productDefinitions.id] }),
   foreignKey({ name: "fmcc_billing_sub_customer_fk", columns: [t.tenantId,t.customerId], foreignColumns: [billingCustomers.tenantId,billingCustomers.id] }),
   index("fmcc_billing_sub_customer_idx").on(t.tenantId, t.customerId),
+  foreignKey({ name: "fmcc_billing_sub_superseded_scope_fk", columns: [t.tenantId,t.supersedesSubscriptionId,t.productId,t.customerId], foreignColumns: [t.tenantId,t.id,t.productId,t.customerId] }),
+  check("fmcc_billing_sub_no_self_ck", sql`${t.supersedesSubscriptionId} is null or ${t.supersedesSubscriptionId} <> ${t.id}`),
+  check("fmcc_billing_sub_cancel_status_ck", sql`${t.providerCancelStatus} is null or ${t.providerCancelStatus} in ('pending','done','failed','review')`),
+  check("fmcc_billing_sub_cancel_attempts_ck", sql`${t.providerCancelAttempts} >= 0`),
+  check("fmcc_billing_sub_status_ck", sql`${t.status} in ('pending','active','past_due','suspended','cancelled')`),
+  uniqueIndex("fmcc_billing_sub_one_upgrade_uq").on(t.tenantId,t.productId,t.supersedesSubscriptionId).where(sql`${t.supersedesSubscriptionId} is not null and (${t.status} <> 'cancelled' or ${t.paidThrough} is not null)`),
+  index("fmcc_billing_sub_provider_cancel_due").on(t.tenantId,t.productId,t.providerCancelNextAt).where(sql`${t.providerCancelStatus} = 'pending'`),
 ]);
 
 export const billingInvoices = pgTable("fmcc_billing_invoice", {
@@ -117,6 +124,10 @@ export const billingInvoices = pgTable("fmcc_billing_invoice", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, t => [
   uniqueIndex("fmcc_billing_invoice_tenant_id_uq").on(t.tenantId, t.id),
+  uniqueIndex("fmcc_billing_invoice_scope_subscription_uq").on(t.tenantId,t.id,t.productId,t.subscriptionId),
+  uniqueIndex("fmcc_billing_invoice_scope_gateway_uq").on(t.tenantId,t.id,t.gatewayAccountId),
+  uniqueIndex("fmcc_billing_invoice_scope_product_uq").on(t.tenantId,t.id,t.productId),
+  uniqueIndex("fmcc_billing_invoice_scope_product_gateway_uq").on(t.tenantId,t.id,t.productId,t.gatewayAccountId),
   foreignKey({ name: "fmcc_billing_invoice_sub_fk", columns: [t.tenantId,t.subscriptionId,t.productId,t.customerId], foreignColumns: [billingSubscriptions.tenantId,billingSubscriptions.id,billingSubscriptions.productId,billingSubscriptions.customerId] }),
   foreignKey({ name: "fmcc_billing_invoice_gateway_fk", columns: [t.tenantId,t.gatewayAccountId], foreignColumns: [billingGatewayAccounts.tenantId,billingGatewayAccounts.id] }),
   check("fmcc_billing_invoice_amount_ck", sql`${t.amountMinor} > 0`),
@@ -137,6 +148,7 @@ export const billingCommandRequests = pgTable("fmcc_billing_command_request", {
   uniqueIndex("fmcc_billing_command_idempotency_uq").on(t.tenantId,t.idempotencyKey),
   foreignKey({ name: "fmcc_billing_command_product_fk", columns: [t.tenantId,t.productId], foreignColumns: [productDefinitions.tenantId,productDefinitions.id] }),
   foreignKey({ name: "fmcc_billing_command_invoice_fk", columns: [t.tenantId,t.resultInvoiceId], foreignColumns: [billingInvoices.tenantId,billingInvoices.id] }),
+  foreignKey({ name: "fmcc_billing_command_invoice_product_fk", columns: [t.tenantId,t.resultInvoiceId,t.productId], foreignColumns: [billingInvoices.tenantId,billingInvoices.id,billingInvoices.productId] }),
   check("fmcc_billing_command_action_ck", sql`${t.action} in ('prepare_subscription_invoice')`),
 ]);
 
@@ -152,6 +164,7 @@ export const billingProviderPayments = pgTable("fmcc_billing_provider_payment", 
   uniqueIndex("fmcc_billing_provider_external_uq").on(t.tenantId,t.gatewayAccountId,t.externalPaymentId),
   uniqueIndex("fmcc_billing_provider_invoice_uq").on(t.tenantId,t.invoiceId),
   foreignKey({ name: "fmcc_billing_payment_invoice_fk", columns: [t.tenantId,t.invoiceId], foreignColumns: [billingInvoices.tenantId,billingInvoices.id] }),
+  foreignKey({ name: "fmcc_billing_payment_invoice_gateway_fk", columns: [t.tenantId,t.invoiceId,t.gatewayAccountId], foreignColumns: [billingInvoices.tenantId,billingInvoices.id,billingInvoices.gatewayAccountId] }),
   foreignKey({ name: "fmcc_billing_payment_gateway_fk", columns: [t.tenantId,t.gatewayAccountId], foreignColumns: [billingGatewayAccounts.tenantId,billingGatewayAccounts.id] }),
 ]);
 
@@ -179,6 +192,9 @@ export const billingGatewayEvents = pgTable("fmcc_billing_gateway_event", {
   uniqueIndex("fmcc_billing_gateway_event_dedupe_uq").on(t.tenantId,t.gatewayAccountId,t.externalEventId),
   index("fmcc_billing_gateway_event_queue_idx").on(t.tenantId,t.status,t.availableAt),
   foreignKey({ name: "fmcc_billing_event_gateway_fk", columns: [t.tenantId,t.gatewayAccountId], foreignColumns: [billingGatewayAccounts.tenantId,billingGatewayAccounts.id] }),
+  check("fmcc_billing_gateway_event_status_ck", sql`${t.status} in ('received','processing','retry','processed','blocked')`),
+  check("fmcc_billing_gateway_event_attempts_ck", sql`${t.attempts} >= 0 and ${t.attempts} <= 12`),
+  check("fmcc_billing_gateway_event_lease_ck", sql`(${t.status} = 'processing' and ${t.leaseUntil} is not null and ${t.claimToken} is not null) or (${t.status} <> 'processing' and ${t.leaseUntil} is null and ${t.claimToken} is null)`),
 ]);
 
 export const billingAuditEvents = pgTable("fmcc_billing_audit_event", {
@@ -218,6 +234,8 @@ export const billingIronEntitlementOutbox = pgTable("fmcc_billing_iron_entitleme
   index("fmcc_iron_outbox_ready_idx").on(t.status, t.availableAt),
   index("fmcc_iron_outbox_subscription_idx").on(t.tenantId, t.productId, t.subscriptionId),
   foreignKey({ name: "fmcc_iron_outbox_invoice_fk", columns: [t.tenantId, t.invoiceId], foreignColumns: [billingInvoices.tenantId, billingInvoices.id] }),
+  foreignKey({ name: "fmcc_iron_outbox_invoice_scope_fk", columns: [t.tenantId,t.invoiceId,t.productId,t.subscriptionId], foreignColumns: [billingInvoices.tenantId,billingInvoices.id,billingInvoices.productId,billingInvoices.subscriptionId] }),
+  check("fmcc_iron_outbox_lease_ck", sql`(${t.status} = 'processing' and ${t.leaseUntil} is not null and ${t.claimToken} is not null) or (${t.status} <> 'processing' and ${t.leaseUntil} is null and ${t.claimToken} is null)`),
   foreignKey({ name: "fmcc_iron_outbox_product_fk", columns: [t.tenantId, t.productId], foreignColumns: [productDefinitions.tenantId, productDefinitions.id] }),
   check("fmcc_iron_outbox_event_ck", sql`${t.eventType} in ('LICENSE_ACTIVATE','LICENSE_SUSPEND','LICENSE_CANCEL')`),
   check("fmcc_iron_outbox_status_ck", sql`${t.status} in ('pending','processing','retry','delivered','blocked')`),
@@ -245,6 +263,7 @@ export const billingIronIssuanceClaims = pgTable("fmcc_billing_iron_issue_claim"
   uniqueIndex("fmcc_iron_issue_invoice_uq").on(t.tenantId,t.invoiceId),
   uniqueIndex("fmcc_iron_issue_reference_uq").on(t.tenantId,t.gatewayAccountId,t.externalReference),
   foreignKey({name:"fmcc_iron_issue_invoice_fk",columns:[t.tenantId,t.invoiceId],foreignColumns:[billingInvoices.tenantId,billingInvoices.id]}),
+  foreignKey({name:"fmcc_iron_issue_invoice_scope_fk",columns:[t.tenantId,t.invoiceId,t.productId,t.gatewayAccountId],foreignColumns:[billingInvoices.tenantId,billingInvoices.id,billingInvoices.productId,billingInvoices.gatewayAccountId]}),
   foreignKey({name:"fmcc_iron_issue_gateway_fk",columns:[t.tenantId,t.gatewayAccountId],foreignColumns:[billingGatewayAccounts.tenantId,billingGatewayAccounts.id]}),
   check("fmcc_iron_issue_status_ck", sql`${t.status} in ('reserved','uncertain','issued','blocked')`),
 ]);
@@ -302,6 +321,7 @@ export const billingVendeLicenseOutbox = pgTable("fmcc_billing_vende_license_out
   uniqueIndex("fmcc_vende_license_outbox_invoice_uq").on(t.tenantId,t.invoiceId),
   index("fmcc_vende_license_outbox_ready_idx").on(t.state,t.createdAt),
   foreignKey({name:"fmcc_vende_license_outbox_invoice_fk",columns:[t.tenantId,t.invoiceId],foreignColumns:[billingInvoices.tenantId,billingInvoices.id]}),
+  foreignKey({name:"fmcc_vende_license_outbox_invoice_scope_fk",columns:[t.tenantId,t.invoiceId,t.productId,t.subscriptionId],foreignColumns:[billingInvoices.tenantId,billingInvoices.id,billingInvoices.productId,billingInvoices.subscriptionId]}),
   check("fmcc_vende_license_outbox_revision_ck",sql`${t.planRevision} > 0`),
   check("fmcc_vende_license_outbox_attempts_ck",sql`${t.attempts} between 0 and 12`),
   check("fmcc_vende_license_outbox_state_ck",sql`${t.state} in ('pending','processing','delivered','blocked')`),

@@ -116,3 +116,28 @@ export async function recordPostDeliveryVendePaymentRisk(
   }
   return flagged;
 }
+
+/** A remote ACK may precede a failed local finalization. Quarantine only the
+ * exact claimed command, preserving verified evidence and never re-sending it.
+ * If storage is still unavailable, reject; the abandoned-claim recovery remains
+ * responsible for later quarantine. Never report an uncommitted state as saved. */
+export async function quarantineVendeDispatchFailure(
+  id:string,tenantId:string,action:"RENEW_VERIFIED"|"REACTIVATE_VERIFIED",
+  remote:RemoteObserved|null,
+):Promise<"delivered"|"unknown">{
+  return db.transaction(async tx=>{
+    const [row]=await tx.select().from(vendeLifecycleCommands).where(and(
+      eq(vendeLifecycleCommands.id,id),eq(vendeLifecycleCommands.tenantId,tenantId),
+      eq(vendeLifecycleCommands.action,action),
+    )).for("update").limit(1);
+    if(!row)throw Error("vende.dispatch_claim_unavailable");
+    if(row.state==="delivered")return "delivered";
+    if(row.state!=="processing"&&row.state!=="unknown")throw Error("vende.dispatch_claim_unavailable");
+    if(remote?.operation_status==="applied")await recordVendeCompensationRisk(tx,row,remote,
+      action==="RENEW_VERIFIED"?"renewal_unconfirmed":"reactivation_unconfirmed",new Date());
+    if(row.state==="processing")await tx.update(vendeLifecycleCommands).set({state:"unknown"})
+      .where(and(eq(vendeLifecycleCommands.id,id),eq(vendeLifecycleCommands.tenantId,tenantId),
+        eq(vendeLifecycleCommands.action,action),eq(vendeLifecycleCommands.state,"processing")));
+    return "unknown";
+  });
+}

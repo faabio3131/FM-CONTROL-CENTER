@@ -1,3 +1,4 @@
+import { assertIronDifferenceSandboxScope } from "@/config/iron-difference-sandbox";
 import type { Pool } from "pg";
 import type { Invoice, PlanChange } from "@/application/billing/iron-plan-change";
 
@@ -5,6 +6,8 @@ import type { Invoice, PlanChange } from "@/application/billing/iron-plan-change
 // The request UUID uniquely identifies this obligation across retries.
 export async function differenceInvoice(db: Pool, scope: {tenantId:string;productId:string},
   change: PlanChange, allowCreate: boolean, now: Date): Promise<Invoice | null> {
+  assertIronDifferenceSandboxScope(scope);
+  if(db.options.connectionString!==process.env.DATABASE_URL)throw Error("iron.change_sandbox_configuration");
   const args = [scope.tenantId,scope.productId,change.gymId,change.changeId];
   const tx = await db.connect();
   try {

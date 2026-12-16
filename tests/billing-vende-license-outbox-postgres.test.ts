@@ -99,6 +99,34 @@ describe("Vende paid license projection in disposable PostgreSQL", () => {
     }]);
   });
 
+  it("keeps frozen license intent on settlement replay and rejects terminal invoice/payment resurrection", async () => {
+    const {PostgresCanonicalBillingRepository}=await import("../src/infrastructure/billing/postgres-canonical-billing-repository");
+    const repository=new PostgresCanonicalBillingRepository();
+    const revision=(await pool.query(
+      "INSERT INTO fmcc_assistant_plan_revision(tenant_id,product_id,plan_code,revision,label,billing_interval,amount_minor,currency,allowances,status,actor_id,published_at) SELECT tenant_id,product_id,plan_code,2,label,billing_interval,amount_minor,currency,allowances,status,actor_id,now() FROM fmcc_assistant_plan_revision WHERE id=$1 RETURNING id",
+      [revisionId])).rows[0].id;
+    try {
+      await repository.markInvoicePaid(tenant,invoiceId,"asaas-ci-payment");
+      expect(await service.enqueueVerifiedVendePaidLicense(tenant,invoiceId)).toBe("already_queued");
+      expect((await pool.query("SELECT plan_revision FROM fmcc_billing_vende_license_outbox WHERE tenant_id=$1 AND invoice_id=$2",[tenant,invoiceId])).rows)
+        .toEqual([{plan_revision:1}]);
+      for(const status of ["refunded","cancelled","reversed"]){
+        await pool.query("UPDATE fmcc_billing_invoice SET status=$2 WHERE id=$1",[invoiceId,status]);
+        await expect(repository.markInvoicePaid(tenant,invoiceId,"asaas-ci-payment")).rejects.toThrow("billing.invoice_settlement_state_invalid");
+        expect((await pool.query("SELECT status FROM fmcc_billing_invoice WHERE id=$1",[invoiceId])).rows[0].status).toBe(status);
+      }
+      await pool.query("UPDATE fmcc_billing_invoice SET status='paid' WHERE id=$1",[invoiceId]);
+      await pool.query("UPDATE fmcc_billing_provider_payment SET status='refunded' WHERE tenant_id=$1 AND invoice_id=$2",[tenant,invoiceId]);
+      await expect(repository.markInvoicePaid(tenant,invoiceId,"asaas-ci-payment")).rejects.toThrow("billing.payment_settlement_state_invalid");
+      expect((await pool.query("SELECT status FROM fmcc_billing_provider_payment WHERE tenant_id=$1 AND invoice_id=$2",[tenant,invoiceId])).rows[0].status).toBe("refunded");
+    } finally {
+      // Restore this disposable fixture for the pre-existing subsequent scenarios.
+      await pool.query("UPDATE fmcc_billing_invoice SET status='paid' WHERE id=$1",[invoiceId]);
+      await pool.query("UPDATE fmcc_billing_provider_payment SET status='received' WHERE tenant_id=$1 AND invoice_id=$2",[tenant,invoiceId]);
+      await pool.query("DELETE FROM fmcc_assistant_plan_revision WHERE id=$1",[revision]);
+    }
+  });
+
   it("denies reversed payment and quarantines uncertain delivery without resend", async () => {
     const another = await pool.query(
       "INSERT INTO fmcc_billing_invoice(tenant_id,product_id,customer_id,subscription_id,gateway_account_id,amount_minor,currency) VALUES($1,$2,$3,$4,$5,900,'BRL') RETURNING id",

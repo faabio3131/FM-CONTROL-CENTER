@@ -20,7 +20,14 @@ on:
       - "tests/iron-ai-credit-*.test.ts"
       - "src/app/api/webhooks/iron/cakto/**"
       - "src/app/api/internal/iron/ai-credits/**"
-      - "src/app/api/internal/automation/iron/ai-credits/**"
+      - "src/app/api/internal/automation/iron/**"
+      - "src/app/api/internal/billing/iron/**"
+      - "src/config/env.ts"
+      - "src/application/security/verify-scheduled-worker-bearer.ts"
+      - "tests/iron-financial-worker-secret.test.ts"
+      - "tests/iron-owner-plan-request.test.ts"
+      - "scripts/test-iron-expiry-simulator.mjs"
+      - "tests/iron-upgrade-at-renewal.unit.test.ts"
       - "tests/iron-commerce-provisioning.test.ts"
       - "tests/iron-entitlement-outbox-worker.test.ts"
       - "tests/iron-upgrade-at-renewal.integration.test.ts"
@@ -31,6 +38,10 @@ on:
       - "src/app/api/billing/products/**"
       - "drizzle/**"
       - "scripts/billing-postgres-certification.mjs"
+      - "scripts/assert-billing-certification-db.mjs"
+      - "tests/billing-certification-db-guard.test.mjs"
+      - "src/config/iron-difference-sandbox.ts"
+      - "src/app/api/internal/iron/commerce/plan-change/**"
       - "scripts/iron-entitlement-outbox-pg-certification.mjs"
       - "scripts/billing-production-pilot-pg-certification.mjs"
       - ".github/workflows/billing-postgres-certification.yml"
@@ -60,10 +71,13 @@ jobs:
     env:
       DATABASE_URL: postgresql://fmcc_restore_test:only-ephemeral-ci-password@localhost:5432/fmcc_billing_ci
       NODE_ENV: test
+      FMCC_BILLING_CERTIFICATION_DB: "YES"
       FMCC_ASAAS_SANDBOX_API_KEY: ""
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
           cache: npm
@@ -77,7 +91,9 @@ jobs:
           BETTER_AUTH_SECRET: "ci-only-iron-trial-metric-ephemeral-secret-20261118"
         run: npx vitest run tests/iron-trial-metric-materialization-postgres.test.ts
       - name: Certify migrated PostgreSQL 18 schema and rollback
-        run: node scripts/billing-postgres-certification.mjs
+        run: |
+          node --test tests/billing-certification-db-guard.test.mjs
+          node scripts/billing-postgres-certification.mjs
       - name: Certify real Pix pilot persistent PostgreSQL claims
         run: node scripts/billing-production-pilot-pg-certification.mjs
       - name: Certify IRON outbox concurrency and replay in disposable PostgreSQL
@@ -122,7 +138,7 @@ jobs:
       - name: Certify Cakto provider, commerce and S2S worker
         env:
           BETTER_AUTH_SECRET: "ci-ephemeral-iron-cakto-auth-secret-20261109"
-        run: npx vitest run tests/cakto-payment-provider.test.ts tests/cakto-financial-readback.test.ts tests/iron-commerce-provisioning.test.ts tests/iron-entitlement-outbox-worker.test.ts tests/iron-upgrade-at-renewal.unit.test.ts tests/iron-cakto-route.unit.test.ts
+        run: npx vitest run tests/cakto-payment-provider.test.ts tests/cakto-financial-readback.test.ts tests/iron-commerce-provisioning.test.ts tests/iron-entitlement-outbox-worker.test.ts tests/iron-upgrade-at-renewal.unit.test.ts tests/iron-cakto-route.unit.test.ts tests/iron-financial-worker-secret.test.ts
       - name: IRON signed one-time packs, refund, replay and S2S delivery
         run: npx vitest run tests/iron-ai-credit-billing.integration.test.ts tests/iron-ai-credit-checkout.unit.test.ts tests/iron-ai-credit-outbox.unit.test.ts
       - name: IRON credit concurrent purchase and signed settlement on PostgreSQL 18
@@ -130,5 +146,12 @@ jobs:
           FMCC_IRON_CREDITS_DB_CERTIFICATION: "YES"
           BETTER_AUTH_SECRET: "ci-ephemeral-iron-credit-pg-secret-20261110"
         run: npx vitest run tests/iron-ai-credit-live-postgres.test.ts
+      - name: Historical IRON sandbox isolation and full PostgreSQL owner-request regression
+        env:
+          FMCC_IRON_LEGACY_PG_TEST: "YES"
+          BETTER_AUTH_SECRET: "ci-ephemeral-iron-legacy-sandbox-20261212"
+        run: |
+          node --test scripts/test-iron-expiry-simulator.mjs
+          npx vitest run tests/iron-owner-plan-request.test.ts tests/iron-plan-change-upgrade-only.test.ts
       - name: TypeScript
         run: npm run typecheck

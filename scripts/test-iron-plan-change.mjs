@@ -6,7 +6,9 @@ import { join } from 'node:path';
 import { quoteIronPlanChange } from '../src/application/billing/iron-plan-change-quote.ts';
 import { advanceIronPlanChange } from '../src/application/billing/iron-plan-change.ts';
 import { Sandbox } from '../tests/fixtures/iron-plan-change-sandbox.mjs';
-import { verifyStartGrowth } from './verify-iron-plan-change.mjs';
+import { verifyLegacySandboxStartGrowth } from '../tests/fixtures/iron-legacy-sandbox-evidence.mjs';
+
+// Historical SQLite regression only. Rule #317 certification is separate.
 
 const mid = '2026-11-16T12:00:00.000Z';
 const due = '2026-12-01T12:00:00.000Z';
@@ -28,7 +30,7 @@ function scenario(t, from=start, to=growth) {
   };
 }
 
-test('Start → Growth, mid-cycle, repeated checkout, failed then paid, restart and a single renewal', async t => {
+test('LEGACY SANDBOX ONLY: Start → Growth, mid-cycle, repeated checkout, failed then paid, restart and a single renewal', async t => {
   const s = scenario(t), {c} = s;
   assert.equal(await s.step(), 'awaiting_authorization');
   assert.equal(s.p.rows('SELECT * FROM invoices').length,0);
@@ -63,7 +65,7 @@ test('Start → Growth, mid-cycle, repeated checkout, failed then paid, restart 
   const renewals = s.p.rows('SELECT data FROM renewals').map(r=>JSON.parse(r.data));
   assert.deepEqual(renewals.map(r=>[r.subscriptionId,r.amountMinor]),[[c.targetSubscriptionId,29700]]);
   const {gymId} = c;
-  verifyStartGrowth({ gymId,
+  verifyLegacySandboxStartGrowth({ gymId,
     source: {gymId,id:old.id,plan:old.plan,originalRenewalAt:old.due,disabledAt:old.disabled_at,renewalEnabled:Boolean(old.enabled)},
     target: {gymId,id:c.targetSubscriptionId,plan:license.plan,firstCycleEnd:end},
     authorization: {...auth,subscriptionId:auth.targetSubscriptionId,providerReference:auth.reference},
@@ -76,7 +78,7 @@ test('Start → Growth, mid-cycle, repeated checkout, failed then paid, restart 
   });
 });
 
-test('Growth → Start only changes the license on the paid renewal', async t => {
+test('LEGACY SANDBOX ONLY: Growth → Start only changes the license on the paid renewal', async t => {
   const s=scenario(t,growth,start); s.p.authorize(s.c);
   assert.equal(await s.step(),'renewal_scheduled');
   assert.equal(s.p.rows('SELECT * FROM invoices').length,0);

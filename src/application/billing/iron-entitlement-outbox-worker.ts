@@ -227,19 +227,12 @@ export class IronEntitlementOutboxWorker {
       const published = Array.isArray(catalog?.plans) ? catalog.plans.filter((p) =>
         p.plan_code === plan.code && p.version === plan.version) : [];
       if (published.length !== 1) throw new Error("iron.plan_version_not_unique");
-      if (live[0].status === "SUSPENDED") {
-        // IRON transitions only an ACTIVE subscription; reopen it for this verified paid invoice first.
-        await this.command(cfg, "fmcc-cakto-reopen-" + job.id, {
-          action: "subscription.status.sync", gymId: b.gym_id, expectedSubscriptionId: live[0].external_id,
-          commercialStatus: "active", entitlementStatus: "ACTIVE",
-          reason: "FM Command verified paid plan invoice " + job.invoice_id,
-        });
-      }
+      // Apply the verified paid window atomically with the replacement, including suspended trials.
       const change = await this.command(cfg, "fmcc-cakto-plan-" + job.id, {
         action: "subscription.plan.transition", gymId: b.gym_id,
         expectedSubscriptionId: live[0].external_id,
         planCode: plan.code, planVersion: plan.version, transitionKind: "PLAN_CHANGE",
-        commercialStatus: "active",
+        commercialStatus: "active", paidThrough: b.paid_through!.toISOString(),
         reason: "FM Command verified paid plan invoice " + job.invoice_id,
       });
       const created = change?.result?.subscription?.id;

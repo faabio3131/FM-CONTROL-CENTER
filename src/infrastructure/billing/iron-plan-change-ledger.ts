@@ -1,3 +1,4 @@
+import { assertIronDifferenceSandboxScope } from "@/config/iron-difference-sandbox";
 import type { PoolClient } from "pg";
 import { advanceIronPaidCycle } from "@/application/billing/cakto-iron-product-billing";
 import type { IronPlanChangePorts, PlanChange } from "@/application/billing/iron-plan-change";
@@ -7,6 +8,7 @@ export type ConfirmedRenewal = NonNullable<Awaited<ReturnType<IronPlanChangePort
 // The worker owns the request lease and commits these writes with its status.
 export async function postPlanChange(tx: PoolClient, scope: {tenantId:string;productId:string},
   change: PlanChange, renewal: ConfirmedRenewal | null, differencePaymentId: string | null) {
+  assertIronDifferenceSandboxScope(scope);
   const { quote } = change;
   const upgrade = quote.effectiveOn === "DIFFERENCE_PAYMENT_CONFIRMED";
   if (upgrade && !differencePaymentId) throw Error("iron.change_payment_mismatch");

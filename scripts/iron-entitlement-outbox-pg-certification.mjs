@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import pg from "pg";
+import { assertBillingCertificationDatabase } from "./assert-billing-certification-db.mjs";
+assertBillingCertificationDatabase();
 
 /**
  * Disposable PostgreSQL 18 certification only.
@@ -84,7 +86,7 @@ try {
   assert.equal(acquired.rowCount,1);
   assert.equal(raced.rowCount,0,"Second worker claimed a leased event");
   const stale = await competitor.query(
-    "UPDATE fmcc_billing_iron_entitlement_outbox SET status='delivered' WHERE id=$1 AND claim_token=$2",
+    "UPDATE fmcc_billing_iron_entitlement_outbox SET status='delivered', claim_token=NULL, lease_until=NULL WHERE id=$1 AND claim_token=$2",
     [outboxId,otherToken]);
   assert.equal(stale.rowCount,0,"Stale claim token bypassed fencing");
 
@@ -104,11 +106,11 @@ try {
   assert.equal(recovery.rowCount,1);
   assert.equal(recovery.rows[0].attempts,2);
   const staleAck = await client.query(
-    "UPDATE fmcc_billing_iron_entitlement_outbox SET status='delivered' WHERE id=$1 AND claim_token=$2",
+    "UPDATE fmcc_billing_iron_entitlement_outbox SET status='delivered', claim_token=NULL, lease_until=NULL WHERE id=$1 AND claim_token=$2",
     [outboxId,claimToken]);
   assert.equal(staleAck.rowCount,0);
   const ack = await client.query(
-    "UPDATE fmcc_billing_iron_entitlement_outbox SET status='delivered' WHERE id=$1 AND claim_token=$2",
+    "UPDATE fmcc_billing_iron_entitlement_outbox SET status='delivered', claim_token=NULL, lease_until=NULL WHERE id=$1 AND claim_token=$2",
     [outboxId,otherToken]);
   assert.equal(ack.rowCount,1);
 

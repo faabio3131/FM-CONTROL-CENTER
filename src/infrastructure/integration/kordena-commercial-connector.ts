@@ -625,6 +625,8 @@ export class KordenaCommercialConnector implements Connector {
         {
           ...init,
           headers,
+          redirect: "error",
+          cache: "no-store",
           signal: controller.signal,
         },
       );

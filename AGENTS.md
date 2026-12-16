@@ -374,4 +374,54 @@ Gates: HEAD exato, Foundation, PostgreSQL, F21, Cognitive no Command, Core 2/2 n
 
 A candidata F9 reconciliada da PR #151 deve preservar o billing, a licença e os gates P01/F3 atuais de main. Custo de IA é despesa da FM Tecnologia, não cobrança ao cliente. A API e o painel de leitura de uso técnico têm assinatura S2S exclusiva e ficam OFF por padrão; custo desconhecido não é zero, subtotal não é fatura do fornecedor e moedas nunca são agregadas sem regra cambial. Assinatura/cliente/tenant são vinculados ao produto canônico e a seleção de clientes não autoriza acesso de outro produto. Evidência: docs/governance/VENDE_F9_CORE_FINOPS_COMMAND_INTEGRATION_2026-10-22.md. Core PR #2 integrada somente na branch candidata `feat/ai-service-v1`; Core PR #1 continua Draft. CI 4/4 no SHA exato antes de merge. Nenhuma credencial real, deploy ou homologação externa.
 
+### 10/12/2026 — IRON, fechamento de reversões financeiras (candidata)
+Reconciliado paidThrough após reversão, prova histórica da primeira cobrança e preservação do cancelamento. Regressão no PostgreSQL descartável. Gate e demais achados no CURRENT #243; sem deploy ou nova revisão independente antecipada.
+
+### 10/12/2026 — IRON, isolamento de automação financeira
+Créditos, entitlements e READ Cakto exigem três capacidades de máquina distintas, sem fallback ao scheduler de alertas. Rotinas agendadas restringem destino ao host canônico e não imprimem corpo de resposta. Gate de entitlement valida também resultado do cancelamento de recorrência antiga. Configuração física conjunta dos três tokens no Vault/runtime e secrets GitHub é obrigatória antes de habilitação; não configurada por este delta. CI deve testar negativas de autorização e regra #317. Não antecipar revisão independente antes do fechamento interno integral.
+
+### Regra #317 — especificação de evidência
+O verificador CLI de Start→Growth aceita somente cobrança integral na janela vigente, competência preservada, liquidação e cancelamento verificados e ausência de cobrança duplicada. Regressões históricas de diferencial/downgrade continuam exclusivamente no fixture SQLite, sem valor de homologação comercial. Não aceitar a aprovação desse fixture como prova da política #317.
+
+- Reteste do delta #242: os dois fixtures de trial tinham instantes calculados separadamente, podendo fabricar divergência paidThrough/periodEnd por 1 ms. Corrigida a origem do fixture, sem relaxar a validação financeira. Removida linha em branco excedente do fixture legado. CI integral do novo HEAD obrigatória.
+
+- Delta 10/12/2026: worker de créditos IA exige escopo FM tenant/produto, restringe claim e recuperação de lease, ordena eventos por pedido sem impedir revogação após bloqueio final, recusa host/porta não oficiais e limita erros a códigos seguros. Grant já pago permanece vinculado à academia/cliente canônicos mesmo após upgrade; elegibilidade exige exatamente uma assinatura vigente e paga do mesmo escopo, não o antigo ID cancelado. Regressão PG descartável com troca de assinatura e worker de outro tenant. Sem ativar integração real, merge ou deploy.
+
+- Delta regra #317: origem ativa, plano superior/mesmo intervalo, janela exata na data de pagamento autenticada, fatura de origem paga e pagamento recebido, revalidados na transação com locks de origem/planos. Mudança de autoridade conserva observação financeira bloqueada no inbox, sem ativação fictícia. Fixture PG testa renovação concorrente, cancelamento, ausência de cobertura e competência exata. Checkout revalida origem. Sem operação Cakto real.
+
+### 10/12/2026 — IRON, invariantes de banco
+0029: FK composta de supersession, checks, índice parcial preserva histórico não pago, FK invoice/subscription/product do outbox, leases e status. Sandbox requests: somente expired libera ciclo, IDs externos e não IDs do ledger. SQL-first 0022–0025 sob migrations versionadas, sem push/drop direto. Regressões PostgreSQL no gate; não promover com histórico inválido. FK geral de plan_code permanece dependente da reconciliação dos produtos compartilhados. Sem deploy/independent review antecipada.
+
+- 10/12/2026 — FINAL-L1-01 05 (R019/R024/R016): liquidação canônica sob lock invoice/payment, estados terminais protegidos, replay preserva intent/revisão Vende; Cakto READ resolve oferta histórica por evidência autenticada, paid+canceled retido para revisão financeira (sem ativação), recibo deduplicado por binding, janela #317 fail-closed e inbox com fence de lease. Regressões em CI, não declarar homologação real. CURRENT #243.
+
+- 10/12/2026 — P/Q FINAL-L1-01: migration 0030 fecha referências compartilhadas invoice/payment/gateway, command/product, emissão IRON e outbox Vende. Preservar catálogos distintos (preparação por produto e mapeamento canônico). PostgreSQL valida negativas/positivas; CI do novo HEAD obrigatória. Sem deploy/merge antecipado.
+
+- 10/12/2026 — 0030: CI 48645638668 confirmou a rejeição PostgreSQL do fixture C04 com gateway incompatível; regressão passa a exigir SQLSTATE 23503 da FK, ausência de mutação e negativa real para pagamento ausente. Sem enfraquecer constraint ou preflight; reteste integral.
+
+- 11/12/2026 — recertificação FINAL-L1-01, delta corretivo: cancelamento Cakto usa EXISTS para que múltiplas observações verificadas do mesmo pagamento não fabriquem ambiguidade; bindings distintos continuam fail-closed. Outbox de créditos IA quarentena em lote e escopo tenant/produto de tentativas esgotadas pending/retry ou lease vencido, sem interromper lease ativo; revogação posterior permanece entregável. Regressões PostgreSQL descartável de replay e FIFO. Gate CI novo HEAD obrigatório; revisão integral pendente, sem merge/deploy.
+
+- 11/12/2026 — FINAL-L1-01 delta: Asaas pilot reconciliation requires exact canonical externalReference; same CPF/CNPJ cannot authorize cross-binding reuse or duplicate creation. Vende renewal/reactivation await local finalization and quarantine exact scoped claims with observed ACK, preserving read-only reconciliation and never replaying mutation. Added negative unit and disposable PostgreSQL post-ACK regression; CI required. No provider operation, merge or deploy.
+
+- 11/12/2026 — #317: legacy differential/renewal simulator cannot claim/mutate even through direct worker entry, invoice or ledger helper without explicit sandbox mode + flag, dedicated loopback disposable DB and matching tenant/product. Worker and invoice verify actual pool connection string; ordinary /fmcc excluded. Historical simulator preserved, not certification of live #317. Negative route/worker regression; CI required.
+
+- 12/12/2026 — CI 48922910332/48922910187: two regressions caused by stricter historical sandbox guard, not canonical commercial failure. Moved existing real owner-request PostgreSQL regression to explicit mandatory isolated Billing gate (role/db/flag checked), retained all assertions, fixed SQLite worker hook and configured synthetic environment. /fmcc remains denied; no weakening, no production mutation. New HEAD must pass all gates.
+
 - 12/12/2026 — INFRA-01 (auditoria independente IRON): proibido restaurar automaticamente dump anterior a escritas confirmadas após tentativa de migration. Marcador de recuperação persistente, parada conservadora, nenhuma volta de imagem incompatível, bloqueio de retry e regressões sintéticas obrigatórias. PR isolada sobre main; sem instalação, merge ou deploy. CI e reauditoria do delta exigidas; DR físico permanece gate próprio.
+
+- 13/12/2026 — INFRA-04: configuração ausente de Asaas/outbox é falha explícita. Workers Cakto exigem opt-in true ou opt-out false explícito; valor ausente/inválido falha, false preserva desabilitação governada. Sem habilitar providers, secrets, agendamento físico ou deploy. Regressão executa apenas os gates shell com fixtures sintéticos na CI Linux. Avaliação de migração para cron no servidor: pendente de homologação operacional; não duplicar schedulers nem alterar cadência nesta PR. CI e revisão pendentes.
+
+- 13/12/2026 — D-03 IRON snapshot: consumidor usa paginação coordenada, valida continuidade, escopo, autoridade, totais, duplicidade, ciclos e limites. Não publica resultado parcial; aceita legado completo somente na primeira resposta. Cobertura cross-page não é snapshot atômico. Regressões escritas; CI, PG e interoperabilidade pendentes. Sem deploy.
+
+- 13/12/2026 — INFRA-04: avaliação de migração do scheduler concluída em docs/IRON_INFRA04_WORKER_SCHEDULER_ADR.md. Mantém fonte única atual; mudança física só com inventário, teste, cutover e rollback governados. Sem alterar ambiente real.
+
+
+### IRON residual cross-product boundary — CC-004/005
+- CC-004-F3: CURRENT renewal and reactivation finish paths recheck eligible/eligibility and exact delivery target after ACK; retain UNKNOWN + deduplicated compensation risk when financial proof no longer holds. No replay of acknowledged mutation.
+- CC-005-F1/F2: Kordena connectors fail on redirects, disable cache, and preserve the canonical actor over arbitrary payload. Regression assertions cover all three transport boundaries and forged actor.
+- CC-005-F3.3: previous closed UTC month is recomputed under the same ledger projection lock; preserve F11 versioned UTC period semantics rather than silently introducing BRT into existing metrics. PostgreSQL regression checks both periods. No provider or production activation.
+
+- 13/12/2026 — CIs #731/#1617/#888 falharam no mesmo TS2769 do fixture INFRA-04: ProcessEnv requer NODE_ENV. Fixture mantém allowlist de variáveis sintéticas e explicita NODE_ENV=test, sem importar secrets ou mudar gates. Reteste integral obrigatório.
+
+- 13/12/2026 — Foundation #1618, Cognitive #889 e interop Backend S0 #2353 falharam na mesma regressão D-03: fixture de página indisponível responde HTTP 503, portanto o transporte canônico emite RetryableConnectorError. Teste separado exige classe e mensagem exatas, sem retorno parcial; seis cenários de contrato inválido passam a exigir códigos exatos e número de chamadas. Não alterado o comportamento produtivo. Reteste integral pendente.
+
+- 13/12/2026 — CC-002-F1: recuperação manual de crédito passa a limitar a projeção LATERAL a duas linhas, mantendo exigência de cardinalidade exatamente 1 e rejeição de ambiguidade (não escolher arbitrariamente LIMIT 1). Regressão PG de GRANT bloqueado sem assinatura ativa e recuperação com sucessora válida, preservando vínculo imutável e sem entrega direta. CI e auditoria do novo HEAD pendentes.

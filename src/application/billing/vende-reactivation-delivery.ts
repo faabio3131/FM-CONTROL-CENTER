@@ -11,7 +11,7 @@ import type {StepUpProof} from "@/application/security/password-step-up";
 import {vendeContractTerms,vendeLifecycleCommands} from "@/infrastructure/db/vende-commercial-schema";
 import {fmLocalCivilDate,fmPaidThroughExclusiveInstant} from "@/domain/billing/vende-commercial-policy-v1";
 import {currentBoundVendePaymentEvidence} from "./vende-payment-evidence";
-import {recordVendeCompensationRisk} from "./vende-compensation-risk";
+import {recordVendeCompensationRisk,quarantineVendeDispatchFailure} from "./vende-compensation-risk";
 import type {PlanProjectionConfig} from "./assistant-plan-outbox-dispatcher";
 import {ASSISTANT_COMMERCIAL_TRANSITION_PATH,signAssistantCommercialTransition} from "./assistant-commercial-lifecycle-signer";
 import {VendeCommercialDeliveryDenied,requireVendeCommercialDelivery,postVendeCommercialSigned,
@@ -106,12 +106,13 @@ export async function dispatchVendeReactivationOnce(commandId:string,config:Plan
     const [claimed]=await tx.update(vendeLifecycleCommands).set({state:"processing",claimedAt:now})
       .where(eq(vendeLifecycleCommands.id,commandId)).returning();return claimed;
   });
+  let observed:VendeRemoteCommercialStatus|null=null;
   try{
     const remote=await readVendeCommercialSnapshot(base,row,config,http,now);
     // Pending commands cannot already have a matching persisted delivery target.
     // Never reconstruct one from an unsolicited remote success.
     if(remote.operation_status!=="not_applied"||remote.license_status!=="suspended"||remote.plan_revision<1||remote.valid_until<=0)
-      return finish(commandId,"processing",null);
+      return await finish(commandId,"processing",null);
     const target=await db.transaction(async tx=>{
       const [claimed]=await tx.select().from(vendeLifecycleCommands).where(eq(vendeLifecycleCommands.id,row.id)).for("update").limit(1);
       const at=new Date();
@@ -125,7 +126,7 @@ export async function dispatchVendeReactivationOnce(commandId:string,config:Plan
       return fixed;
     });
     const mutationAt=new Date();
-    if(!target||!hasFreshVendeApproval(row.approvedAt,mutationAt))return finish(commandId,"processing",null);
+    if(!target||!hasFreshVendeApproval(row.approvedAt,mutationAt))return await finish(commandId,"processing",null);
     const envelope=signAssistantCommercialTransition(config,{
       tenantId:row.externalTenantId,actorId:row.actorId,operationId:row.operationId,approvedAt:row.approvedAt,
       action:"REACTIVATE_VERIFIED",expectedStatus:"suspended",expectedPlanCode:remote.plan_code,
@@ -134,9 +135,10 @@ export async function dispatchVendeReactivationOnce(commandId:string,config:Plan
       effectiveAt:mutationAt,verifiedPaymentRef:target.paymentRef,
     },mutationAt);
     const response=await postVendeCommercialSigned(base,ASSISTANT_COMMERCIAL_TRANSITION_PATH,envelope,http);
-    if(!response.ok)return finish(commandId,"processing",null);
-    return finish(commandId,"processing",await readVendeCommercialSnapshot(base,row,config,http,new Date()));
-  }catch{return finish(commandId,"processing",null);}
+    if(!response.ok)return await finish(commandId,"processing",null);
+    observed=await readVendeCommercialSnapshot(base,row,config,http,new Date());
+    return await finish(commandId,"processing",observed);
+  }catch{return await quarantineVendeDispatchFailure(commandId,row.tenantId,"REACTIVATE_VERIFIED",observed);}
 }
 
 /** Read-only recovery after timeout or quarantine, even after approval expires.

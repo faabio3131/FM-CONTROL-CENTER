@@ -79,6 +79,14 @@ export async function enqueueVerifiedVendePaidLicense(
         !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(proof.externalTenantId)) {
       throw new VendeLicenseProofDenied();
     }
+    const [frozen] = await tx.select().from(billingVendeLicenseOutbox).where(and(
+      eq(billingVendeLicenseOutbox.tenantId,corporateTenantId),eq(billingVendeLicenseOutbox.invoiceId,invoice.id),
+    )).for("update").limit(1);
+    if (frozen) {
+      if (frozen.productId!==invoice.productId||frozen.subscriptionId!==invoice.subscriptionId||
+          frozen.externalTenantId!==proof.externalTenantId) throw new VendeLicenseProofDenied();
+      return "already_queued";
+    }
     const [plan] = await tx.select().from(assistantPlanRevisions).where(and(
       eq(assistantPlanRevisions.tenantId,corporateTenantId),
       eq(assistantPlanRevisions.productId,invoice.productId),
@@ -98,7 +106,7 @@ export async function enqueueVerifiedVendePaidLicense(
       eq(billingVendeLicenseOutbox.tenantId,corporateTenantId),
       eq(billingVendeLicenseOutbox.invoiceId,invoice.id),
     )).limit(1);
-    if (!existing || existing.subscriptionId !== invoice.subscriptionId ||
+    if (!existing || existing.productId !== invoice.productId || existing.subscriptionId !== invoice.subscriptionId ||
         existing.externalTenantId !== proof.externalTenantId ||
         existing.planCode !== plan.planCode || existing.planRevision !== plan.revision) {
       throw new VendeLicenseProofDenied();

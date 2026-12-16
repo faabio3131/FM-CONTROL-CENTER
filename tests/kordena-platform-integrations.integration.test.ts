@@ -46,6 +46,8 @@ describe("Command platform integration control plane", () => {
     let authorization = "";
     let path = "";
     const runtime = connector(async (input, init) => {
+      expect(init?.redirect).toBe("error");
+      expect(init?.cache).toBe("no-store");
       path = new URL(String(input)).pathname;
       authorization = new Headers(init?.headers).get("authorization") ?? "";
       return new Response(

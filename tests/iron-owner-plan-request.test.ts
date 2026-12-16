@@ -9,8 +9,16 @@ import { postPlanChange } from "@/infrastructure/billing/iron-plan-change-ledger
 import { pool } from "@/infrastructure/db/client";
 
 const url = new URL(process.env.DATABASE_URL ?? "postgresql://localhost/unused");
-it.skipIf(!["localhost","127.0.0.1"].includes(url.hostname) || url.pathname !== "/fmcc")(
+// The mutation regression runs only in the dedicated Billing PostgreSQL gate.
+// A normal /fmcc Foundation database must never enable the historical worker.
+const certification=process.env.FMCC_IRON_LEGACY_PG_TEST==="YES";
+if(certification && (process.env.NODE_ENV!=="test"||process.env.FMCC_BILLING_CERTIFICATION_DB!=="YES"||
+  !["postgres:","postgresql:"].includes(url.protocol)||!["localhost","127.0.0.1","[::1]"].includes(url.hostname)||
+  url.pathname!=="/fmcc_billing_ci"||url.username!=="fmcc_restore_test"||url.search||url.hash))
+  throw Error("legacy_sandbox_disposable_postgres_required");
+it.skipIf(!certification)(
   "persists concurrent owner requests once and rejects changed prices", async () => {
+    expect(pool.options.connectionString).toBe(process.env.DATABASE_URL);
     const tenant = "ci-change-" + randomUUID();
     const product = (await pool.query("INSERT INTO fmcc_product_definition(tenant_id,slug,name,status) VALUES($1,'iron','QA','active') RETURNING id",[tenant])).rows[0].id;
     const token = randomUUID() + randomUUID();
@@ -18,6 +26,7 @@ it.skipIf(!["localhost","127.0.0.1"].includes(url.hostname) || url.pathname !== 
     vi.stubEnv("FMCC_IRON_PRODUCT_ID", product);
     vi.stubEnv("FMCC_IRON_COMMERCE_S2S_TOKEN", token);
     vi.stubEnv("FMCC_IRON_DIFFERENCE_CHANGE_SANDBOX", "true");
+    vi.stubEnv("FMCC_IRON_PLAN_CHANGE_MODE", "sandbox");
     const body = {gymId:randomUUID(),expectedSubscriptionId:randomUUID(),actorId:randomUUID(),targetPlanCode:"GROWTH"};
     const quote = quoteIronPlanChange({planCode:"START",amountMinor:14700,interval:"monthly"},
       {planCode:"GROWTH",amountMinor:29700,interval:"monthly"},

@@ -1,15 +1,15 @@
 import { NextResponse } from "next/server";
-import { alertAutomationEnv } from "@/config/env";
+import { ironFinancialWorkerSecret } from "@/config/env";
 import { verifyScheduledWorkerBearer } from "@/application/security/verify-scheduled-worker-bearer";
 import { IronAiCreditOutboxWorker } from "@/application/billing/iron-ai-credit-outbox-worker";
 import { pool } from "@/infrastructure/db/client";
 
 export const dynamic = "force-dynamic";
 
-/** Uses the existing scheduler secret; repeated deliveries are idempotent at the IRON boundary. */
+/** Uses its dedicated credit-delivery capability token; repeated deliveries are idempotent at the IRON boundary. */
 export async function POST(request: Request) {
   let secret: string;
-  try { secret = alertAutomationEnv().schedulerSecret; }
+  try { secret = ironFinancialWorkerSecret("credits"); }
   catch { return NextResponse.json({ error: "automation.scheduler_not_configured" }, { status: 503 }); }
   if (!verifyScheduledWorkerBearer(request.headers.get("authorization"), secret))
     return NextResponse.json({ error: "automation.unauthorized" }, { status: 401 });

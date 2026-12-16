@@ -74,15 +74,24 @@ export class PostgresCanonicalBillingRepository implements CanonicalBillingRepos
   }
   async markInvoicePaid(tenantId:string,invoiceId:string,externalPaymentId:string):Promise<void> {
     await db.transaction(async tx => {
-      const invoices=await tx.select({id:billingInvoices.id,gatewayAccountId:billingInvoices.gatewayAccountId}).from(billingInvoices)
-        .where(and(eq(billingInvoices.tenantId,tenantId),eq(billingInvoices.id,invoiceId))).limit(1);
-      if (!invoices.length) throw new Error("billing.invoice_not_found");
-      const invoice=invoices[0];
-      const payment=await tx.select({id:billingProviderPayments.id,invoiceId:billingProviderPayments.invoiceId}).from(billingProviderPayments)
-        .where(and(eq(billingProviderPayments.tenantId,tenantId),eq(billingProviderPayments.gatewayAccountId,invoice.gatewayAccountId),eq(billingProviderPayments.invoiceId,invoiceId),eq(billingProviderPayments.externalPaymentId,externalPaymentId))).limit(1);
-      if (!payment.length) throw new Error("billing.payment_binding_mismatch");
-      await tx.update(billingProviderPayments).set({status:"received"}).where(eq(billingProviderPayments.id,payment[0].id));
-      await tx.update(billingInvoices).set({status:"paid"}).where(and(eq(billingInvoices.tenantId,tenantId),eq(billingInvoices.id,invoiceId)));
+      const [invoice]=await tx.select().from(billingInvoices)
+        .where(and(eq(billingInvoices.tenantId,tenantId),eq(billingInvoices.id,invoiceId))).for("update").limit(1);
+      if (!invoice) throw new Error("billing.invoice_not_found");
+      if (!["pending","creating","paid"].includes(invoice.status))
+        throw new Error("billing.invoice_settlement_state_invalid");
+      const [payment]=await tx.select().from(billingProviderPayments)
+        .where(and(eq(billingProviderPayments.tenantId,tenantId),eq(billingProviderPayments.gatewayAccountId,invoice.gatewayAccountId),
+          eq(billingProviderPayments.invoiceId,invoiceId),eq(billingProviderPayments.externalPaymentId,externalPaymentId))).for("update").limit(1);
+      if (!payment) throw new Error("billing.payment_binding_mismatch");
+      if (!["pending","overdue","awaiting_risk_analysis","received","confirmed"].includes(payment.status.toLowerCase()))
+        throw new Error("billing.payment_settlement_state_invalid");
+      if (invoice.status==="paid"&&payment.status!=="received")
+        throw new Error("billing.payment_settlement_state_invalid");
+      await tx.update(billingProviderPayments).set({status:"received"}).where(and(
+        eq(billingProviderPayments.tenantId,tenantId),eq(billingProviderPayments.id,payment.id),
+        eq(billingProviderPayments.invoiceId,invoiceId),eq(billingProviderPayments.status,payment.status)));
+      await tx.update(billingInvoices).set({status:"paid"}).where(and(
+        eq(billingInvoices.tenantId,tenantId),eq(billingInvoices.id,invoiceId),eq(billingInvoices.status,invoice.status)));
       // The payment settlement and Vende license outbox are one atomic DB
       // transaction. No provider callback/body may select a recipient or plan.
       const [issued] = await tx.select({
@@ -96,6 +105,17 @@ export class PostgresCanonicalBillingRepository implements CanonicalBillingRepos
       )).where(and(eq(billingInvoices.tenantId,tenantId),
         eq(billingInvoices.id,invoiceId))).limit(1);
       if (issued?.slug === "vendeatendeia") {
+        // On replay the committed intent is the authority, not a newly
+        // published revision. No additional event or license is generated.
+        const [frozen] = await tx.select().from(billingVendeLicenseOutbox).where(and(
+          eq(billingVendeLicenseOutbox.tenantId,tenantId),eq(billingVendeLicenseOutbox.invoiceId,invoiceId),
+        )).for("update").limit(1);
+        if (frozen) {
+          if (invoice.status!=="paid"||payment.status!=="received"||
+              frozen.productId!==issued.productId||frozen.subscriptionId!==issued.subscriptionId)
+            throw new Error("billing.vende_license_replay_conflict");
+          return;
+        }
         const [recipient] = await tx.select({
           externalTenantId: billingCustomerBindings.externalTenantId,
           planCode: billingSubscriptions.planCode,
@@ -141,7 +161,7 @@ export class PostgresCanonicalBillingRepository implements CanonicalBillingRepos
             eq(billingVendeLicenseOutbox.tenantId,tenantId),
             eq(billingVendeLicenseOutbox.invoiceId,invoiceId),
           )).limit(1);
-          if (!original || original.subscriptionId!==issued.subscriptionId ||
+          if (!original || original.productId!==issued.productId || original.subscriptionId!==issued.subscriptionId ||
               original.externalTenantId!==recipient.externalTenantId ||
               original.planCode!==revision.planCode ||
               original.planRevision!==revision.revision) {

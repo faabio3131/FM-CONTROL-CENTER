@@ -188,6 +188,19 @@ describe.skipIf(!enabled)("D11 real disposable PG: financial state and license e
     expect(await queue.claimOne(tenantId)).toBeNull();
     const state=await pool.query("SELECT status,available_at>now() AS delayed FROM fmcc_billing_gateway_event WHERE external_event_id=$1",[eventId]);
     expect(state.rows[0]).toMatchObject({status:"retry",delayed:true});
+    await pool.query("UPDATE fmcc_billing_gateway_event SET status='processing',attempts=12,lease_until=now()-interval '1 minute',claim_token=$2 WHERE external_event_id=$1",[eventId,item!.claimToken]);
+    const nextEvent="evt_ci_recovery_"+randomUUID().replace(/-/g,"");
+    await pool.query(`
+      INSERT INTO fmcc_billing_gateway_event
+      (tenant_id,gateway_account_id,external_event_id,status,event_type,external_payment_id,external_reference,payload_fingerprint,received_at)
+      VALUES ($1,$2,$3,'received','PAYMENT_REFUNDED',$4,$5,$6,now()+interval '1 second')
+    `,[tenantId,gatewayAccountId,nextEvent,paymentId,ironAsaasInvoiceReference(invoiceId),"d".repeat(64)]);
+    const next=await queue.claimOne(tenantId);
+    expect(next?.eventId).toBe(nextEvent);
+    expect(await queue.acknowledge(item!)).toBe(false);
+    expect((await pool.query("SELECT status,claim_token,lease_until,last_error_code FROM fmcc_billing_gateway_event WHERE external_event_id=$1",[eventId])).rows[0])
+      .toEqual({status:"blocked",claim_token:null,lease_until:null,last_error_code:"WEBHOOK_ATTEMPTS_EXHAUSTED"});
+    expect(await queue.acknowledge(next!)).toBe(true);
   });
 
 });

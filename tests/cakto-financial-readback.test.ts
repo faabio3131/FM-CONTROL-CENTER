@@ -75,7 +75,9 @@ describe("Cakto authenticated financial READ independent contract",()=>{
     expect(await confirm({...event,paymentRef:renewal},"subscription_late_recovered")).not.toBeNull();
     register("subscription_canceled","paid",renewal);
     expect(await confirm({...event,paymentRef:renewal,type:"subscription_cancelled",amount:null},"subscription_canceled")).not.toBeNull();
-    expect(await confirm({...event,paymentRef:renewal},"subscription_renewed")).toBeNull();
+    expect(await confirm({...event,paymentRef:renewal},"subscription_renewed")).toMatchObject({
+      event:{paymentRef:renewal,type:"payment_confirmed"},requiresFinancialReview:true,
+    });
   });
   it.each([false,true])("only confirms terminal refund or chargeback, credit=%s",async credit=>{
     const {fixture,event,confirm,register,payment}=setup(credit);
@@ -89,6 +91,24 @@ describe("Cakto authenticated financial READ independent contract",()=>{
     register("chargeback","chargedback");
     expect(await confirm(refund,"chargeback")).not.toBeNull();
     await expect(confirm(refund,"purchase_approved")).rejects.toThrow("cakto.readback_binding_invalid");
+  });
+  it("uses authenticated offer identity for historical checkout configurations, never a first match",async()=>{
+    const {fixture,event,payment}=setup();
+    const original=JSON.parse(cfg.FMCC_CAKTO_CHECKOUTS_JSON);
+    const second={...original[0],offerId:"offer_replacement",checkoutUrl:"https://pay.cakto.com.br/replacement"};
+    const config={...cfg,FMCC_CAKTO_CHECKOUTS_JSON:JSON.stringify([...original,second])};
+    const provider=new CaktoPaymentProvider(config);
+    expect(await provider.confirmFinancialEvent(event,"purchase_approved",fixture.transport))
+      .toMatchObject({event:{offerId:"offer_main"},requiresFinancialReview:false});
+    expect(await provider.confirmFinancialEvent({...event,offerId:"offer_main"},"purchase_approved",fixture.transport))
+      .toMatchObject({event:{offerId:"offer_main"}});
+    await expect(provider.confirmFinancialEvent({...event,offerId:"offer_replacement"},"purchase_approved",fixture.transport))
+      .rejects.toThrow("cakto.readback_binding_invalid");
+    const ambiguous=new CaktoPaymentProvider({...config,FMCC_CAKTO_CHECKOUTS_JSON:JSON.stringify([...original,
+      {...second,checkoutUrl:original[0].checkoutUrl}])});
+    await expect(ambiguous.confirmFinancialEvent(event,"purchase_approved",fixture.transport))
+      .rejects.toThrow("cakto.readback_binding_invalid");
+    expect(fixture.orders.get(payment)?.status).toBe("paid");
   });
   it("rejects missing or reused credentials before external requests",async()=>{
     const {event,fixture}=setup(true);

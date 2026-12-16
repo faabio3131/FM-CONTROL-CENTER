@@ -1,6 +1,7 @@
 /** B1.15 isolated PostgreSQL, synthetic Assistant only. No real calls. */
 import {randomUUID} from "node:crypto";
-import {beforeAll,afterAll,describe,it,expect} from "vitest";
+import {beforeAll,afterAll,describe,it,expect,vi} from "vitest";
+import {db} from "../src/infrastructure/db/client";
 import pg from "pg";
 import {fmLocalCivilDate,fmPaidThroughExclusiveInstant} from "../src/domain/billing/vende-commercial-policy-v1";
 import {nextVendePaidThrough} from "../src/domain/billing/vende-renewal-period";
@@ -165,6 +166,32 @@ describe("B1.15 renewal one-shot + read-only reconciliation",()=>{
     expect((await term(reversed.subscriptionId)).revision).toBe(1);
     await expect(reapproveVendeRenewal({...context,tenantId:"other"},{userId:context.userId,verifiedAt:new Date()},
       {productId,commandId:reversed.id,expectedApprovedAt:null})).rejects.toThrow();
+  });
+  it("quarantines a verified remote ACK when local finalization fails, then reconciles without another POST",async()=>{
+    const cmd=await makeRenewal();await approved(cmd);
+    let applied=false,posts=0,injected=false;
+    const spy=vi.spyOn(db,"transaction");
+    try{
+      const http=(async(url:RequestInfo|URL)=>{
+        if(new URL(String(url)).pathname.endsWith("/commercial-transition")){
+          posts++;applied=true;return json({ok:true});
+        }
+        if(applied&&!injected){
+          injected=true;
+          spy.mockRejectedValueOnce(new Error("synthetic post-ACK storage failure"));
+        }
+        return json(remote(cmd,applied));
+      }) as typeof fetch;
+      expect(await dispatchVendeRenewalOnce(cmd.id,config,http)).toBe("unknown");
+      expect(injected).toBe(true);
+      expect((await term(cmd.subscriptionId)).revision).toBe(1);
+      expect((await pool.query("SELECT state FROM fmcc_vende_lifecycle_command WHERE id=$1",[cmd.id])).rows[0].state).toBe("unknown");
+      const risk=await pool.query("SELECT id FROM fmcc_audit_event WHERE tenant_id=$1 AND resource_id=$2 AND action='vende.compensation_review.required'",[tenant,cmd.id]);
+      expect(risk.rowCount).toBe(1);
+      expect(await reconcileUnknownVendeRenewal(cmd.id,config,http)).toBe("delivered");
+      expect(posts).toBe(1);
+      expect((await term(cmd.subscriptionId)).revision).toBe(2);
+    }finally{spy.mockRestore();}
   });
   it("quarantines abandoned renewal claim without automatic resend",async()=>{
     const cmd=await makeRenewal();
