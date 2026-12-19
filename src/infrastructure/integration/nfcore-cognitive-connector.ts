@@ -126,16 +126,24 @@ export class NfcoreCognitiveConnector implements Connector {
   ) {}
   private async read(context: ConnectorContext, source: SourceDefinition): Promise<unknown> {
     const approvedTenant = this.authorizedTenant();
-    if (!approvedTenant || approvedTenant !== context.tenantId ||
-        source.tenantId !== context.tenantId || !source.productId ||
-        source.sourceType !== this.sourceType || source.secretRef !== NFCORE_COGNITIVE_SECRET_REF ||
-        source.authoritativeDomain !== "cognitive" || source.syncMode !== "pull" ||
-        source.mappingVersion !== this.sourceType) {
-      throw new NfcoreConnectorError("nfcore.scope_denied");
+    const scopeFailure =
+      !approvedTenant ? "control_tenant_unconfigured" :
+      approvedTenant !== context.tenantId ? "control_tenant_mismatch" :
+      source.tenantId !== context.tenantId ? "source_tenant_mismatch" :
+      !source.productId ? "product_unbound" :
+      source.sourceType !== this.sourceType ? "source_type_mismatch" :
+      source.secretRef !== NFCORE_COGNITIVE_SECRET_REF ? "secret_reference_mismatch" :
+      source.authoritativeDomain !== "cognitive" ? "domain_mismatch" :
+      source.syncMode !== "pull" ? "sync_mode_mismatch" :
+      source.mappingVersion !== this.sourceType ? "mapping_version_mismatch" : undefined;
+    if (scopeFailure) {
+      throw new NfcoreConnectorError(`nfcore.scope_denied.${scopeFailure}`);
     }
-    if (!/^[A-Za-z0-9._:-]{1,128}$/.test(context.correlationId) ||
-        !Number.isSafeInteger(context.timeoutMs) || context.timeoutMs < 100 || context.timeoutMs > 120000) {
-      throw new NfcoreConnectorError("nfcore.context_invalid");
+    if (!/^[A-Za-z0-9._:-]{1,128}$/.test(context.correlationId)) {
+      throw new NfcoreConnectorError("nfcore.context_invalid.correlation_id");
+    }
+    if (!Number.isSafeInteger(context.timeoutMs) || context.timeoutMs < 100 || context.timeoutMs > 120000) {
+      throw new NfcoreConnectorError("nfcore.context_invalid.timeout");
     }
     const secret = this.resolveSecret(NFCORE_COGNITIVE_SECRET_REF)?.trim();
     if (!secret || secret.length < 32) throw new NfcoreConnectorError("nfcore.secret_unavailable");
