@@ -184,16 +184,24 @@ export class NfcoreCommercialConnector implements Connector {
   ) {}
   private async read(context: ConnectorContext, source: SourceDefinition): Promise<unknown> {
     const approvedTenant = this.authorizedTenant();
-    if (!approvedTenant || approvedTenant !== context.tenantId ||
-        source.tenantId !== context.tenantId || !source.productId ||
-        source.sourceType !== this.sourceType || source.secretRef !== NFCORE_COMMERCIAL_SECRET_REF ||
-        source.authoritativeDomain !== "commercial" || source.syncMode !== "pull" ||
-        source.mappingVersion !== this.sourceType) {
-      throw new NfcoreCommercialConnectorError("nfcore_commercial.scope_denied");
+    const scopeFailure =
+      !approvedTenant ? "control_tenant_unconfigured" :
+      approvedTenant !== context.tenantId ? "control_tenant_mismatch" :
+      source.tenantId !== context.tenantId ? "source_tenant_mismatch" :
+      !source.productId ? "product_unbound" :
+      source.sourceType !== this.sourceType ? "source_type_mismatch" :
+      source.secretRef !== NFCORE_COMMERCIAL_SECRET_REF ? "secret_reference_mismatch" :
+      source.authoritativeDomain !== "commercial" ? "domain_mismatch" :
+      source.syncMode !== "pull" ? "sync_mode_mismatch" :
+      source.mappingVersion !== this.sourceType ? "mapping_version_mismatch" : undefined;
+    if (scopeFailure) {
+      throw new NfcoreCommercialConnectorError(`nfcore_commercial.scope_denied.${scopeFailure}`);
     }
-    if (!/^[A-Za-z0-9._:-]{1,128}$/.test(context.correlationId) ||
-        !Number.isSafeInteger(context.timeoutMs) || context.timeoutMs < 100 || context.timeoutMs > 120000) {
-      throw new NfcoreCommercialConnectorError("nfcore_commercial.context_invalid");
+    if (!/^[A-Za-z0-9._:-]{1,128}$/.test(context.correlationId)) {
+      throw new NfcoreCommercialConnectorError("nfcore_commercial.context_invalid.correlation_id");
+    }
+    if (!Number.isSafeInteger(context.timeoutMs) || context.timeoutMs < 100 || context.timeoutMs > 120000) {
+      throw new NfcoreCommercialConnectorError("nfcore_commercial.context_invalid.timeout");
     }
     const secret = this.resolveSecret(NFCORE_COMMERCIAL_SECRET_REF)?.trim();
     if (!secret || secret.length < 32) throw new NfcoreCommercialConnectorError("nfcore_commercial.secret_unavailable");

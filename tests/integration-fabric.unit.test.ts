@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { NfcoreCognitiveConnector, NFCORE_COGNITIVE_SECRET_REF } from "@/infrastructure/integration/nfcore-cognitive-connector";
+import { NfcoreCommercialConnector, NFCORE_COMMERCIAL_SECRET_REF } from "@/infrastructure/integration/nfcore-commercial-connector";
+import { describe, expect, it, vi } from "vitest";
 import { ConnectorRuntime, RetryableConnectorError } from "@/application/integration/connector-runtime";
 import type { Connector, SourceDefinition, SourceRepository } from "@/domain/integration/contracts";
 import type { TenantContext } from "@/domain/security/tenant-context";
@@ -133,6 +135,64 @@ describe("F07 integration fabric", () => {
       errorMessage: "integration.connector_failure",
     }]);
     expect(JSON.stringify(failures)).not.toContain("super-secret-value");
+  });
+
+  it.each([
+    [NfcoreCognitiveConnector, "nfcore", "cognitive", NFCORE_COGNITIVE_SECRET_REF],
+    [NfcoreCommercialConnector, "nfcore_commercial", "commercial", NFCORE_COMMERCIAL_SECRET_REF],
+  ] as const)("reports the precise NFCore rejection before fetch (%s)", async (Adapter, prefix, domain, secretRef) => {
+    const fetcher = vi.fn<typeof fetch>();
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const connector = new Adapter(() => "x".repeat(40), fetcher,
+        () => ["https://api.nfcore.example.test"], () => context.tenantId);
+      const linked: SourceDefinition = { ...source, sourceType: connector.sourceType,
+        mappingVersion: connector.sourceType, authoritativeDomain: domain, secretRef,
+        productId: "product-1", config: { baseUrl: "https://api.nfcore.example.test" } };
+      for (const [definition, inputContext, suffix] of [
+        [{ ...linked, productId: undefined }, context, "scope_denied.product_unbound"],
+        [{ ...linked, mappingVersion: "wrong" }, context, "scope_denied.mapping_version_mismatch"],
+        [linked, { ...context, correlationId: "invalid id" }, "context_invalid.correlation_id"],
+        [{ ...linked, config: { baseUrl: "https://unapproved.example.test" } }, context, "origin_not_allowed"],
+      ] as const) {
+        const { runtime, failures, facts } = runtimeFor(definition, connector);
+        const code = `${prefix}.${suffix}`;
+        await expect(runtime.syncPull(inputContext, { sourceId: source.id, idempotencyKey: "nfcore-test" }))
+          .rejects.toThrow(code);
+        expect(failures[0]?.errorMessage).toBe(code);
+        expect(facts).toHaveLength(0);
+        expect(JSON.parse(String(log.mock.lastCall?.[0]))).toMatchObject({
+          event: "connector_sync_failed", errorMessage: code, failureRecorded: true,
+        });
+      }
+      expect(fetcher).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("preserves the original connector error when the sync failure write fails", async () => {
+    const original = new Error("Bearer confidential");
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const runtime = new ConnectorRuntime(sourceRepo(source), {
+      async begin() { return { id: "exec-1", state: "started" }; },
+      async complete() {},
+      async fail() { throw new Error("database connection details"); },
+    }, { async ingest() {} }, [{
+      sourceType: source.sourceType, capabilities: [], async health() { return "unavailable"; },
+      async pull() { throw original; },
+    }]);
+    try {
+      await expect(runtime.syncPull(context, { sourceId: source.id, idempotencyKey: "db-failure" }))
+        .rejects.toBe(original);
+      const output = String(log.mock.lastCall?.[0]);
+      expect(JSON.parse(output)).toMatchObject({
+        event: "connector_sync_failed", errorMessage: "integration.connector_failure", failureRecorded: false,
+      });
+      expect(output).not.toMatch(/confidential|connection details/);
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("nega sync para papel sem integration:write", async () => {

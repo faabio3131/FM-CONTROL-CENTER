@@ -15,6 +15,9 @@ import {
 import { logEvent } from "@/infrastructure/observability/logger";
 import { isAtendeVendeiaBoundSourceType } from "@/domain/integration/atendevendeia-source-binding";
 
+import { NfcoreConnectorError } from "@/infrastructure/integration/nfcore-cognitive-connector";
+import { NfcoreCommercialConnectorError } from "@/infrastructure/integration/nfcore-commercial-connector";
+
 export { RetryableConnectorError } from "@/domain/integration/contracts";
 
 export class ConnectorNotRegisteredError extends Error {
@@ -32,6 +35,21 @@ export class ConnectorTimeoutError extends Error {
     super("integration.connector_timeout");
   }
 }
+
+// Only published, static diagnostic codes can cross the log/persistence boundary.
+const NFCORE_SAFE_REASONS = new Set([
+  "scope_denied", "scope_denied.control_tenant_unconfigured",
+  "scope_denied.control_tenant_mismatch", "scope_denied.source_tenant_mismatch",
+  "scope_denied.product_unbound", "scope_denied.source_type_mismatch",
+  "scope_denied.secret_reference_mismatch", "scope_denied.domain_mismatch",
+  "scope_denied.sync_mode_mismatch", "scope_denied.mapping_version_mismatch",
+  "context_invalid", "context_invalid.correlation_id", "context_invalid.timeout",
+  "secret_reference_denied", "secret_unavailable", "url_invalid", "url_insecure", "origin_not_allowed",
+  "contract_invalid", "schema_mismatch", "provenance_invalid", "counter_invalid", "date_invalid",
+  "timeline_invalid", "counter_inconsistent", "summary_invalid", "coverage_invalid",
+  "fact_invalid", "fact_timestamp_invalid", "as_of_invalid", "collection_invalid",
+  "billing_authority_claim_rejected", "remote_denied", "response_too_large", "response_invalid",
+]);
 
 function safeConnectorFailure(
   error: unknown,
@@ -59,6 +77,12 @@ function safeConnectorFailure(
       errorCode: error.name,
       errorMessage: "integration.connector_not_registered",
     };
+  }
+  const prefix = error instanceof NfcoreConnectorError ? "nfcore." :
+    error instanceof NfcoreCommercialConnectorError ? "nfcore_commercial." : undefined;
+  if (error instanceof Error && prefix && error.message.startsWith(prefix) &&
+      NFCORE_SAFE_REASONS.has(error.message.slice(prefix.length))) {
+    return { errorCode: error.name, errorMessage: error.message };
   }
   return {
     errorCode: error instanceof Error ? error.name : "UnknownError",
@@ -264,18 +288,26 @@ export class ConnectorRuntime {
       };
     } catch (error) {
       const failure = safeConnectorFailure(error);
-      await this.syncs.fail({
-        id: executionId,
-        tenantId: context.tenantId,
-        errorCode: failure.errorCode,
-        errorMessage: failure.errorMessage,
-      });
+      let failureRecorded = false;
+      try {
+        await this.syncs.fail({
+          id: executionId,
+          tenantId: context.tenantId,
+          errorCode: failure.errorCode,
+          errorMessage: failure.errorMessage,
+        });
+        failureRecorded = true;
+      } catch {
+        // The failed write must not replace the original connector error.
+      }
       logEvent("error", "connector_sync_failed", {
         tenantId: context.tenantId,
         sourceId: source.id,
         executionId,
         correlationId: context.correlationId,
         errorCode: failure.errorCode,
+        errorMessage: failure.errorMessage,
+        failureRecorded,
       });
       throw error;
     }

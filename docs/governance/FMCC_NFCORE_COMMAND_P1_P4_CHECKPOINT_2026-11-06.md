@@ -31,3 +31,11 @@
 ## Gates
 - Testes unitários específicos criados: contrato da telemetria NFCore, cross-tenant/HTTPS/secret, consistência de snapshots, terminal governado e semântica IA.
 - CI pré-merge obrigatória; a PR permanece Draft e sem deploy. Nenhuma métrica da integração é inventada e nenhuma fonte foi afirmada como conectada em produção.
+
+## Incidente de sincronização anterior ao transporte — 19/12/2026
+
+- Base auditada do Command: `94c77cb9e305f60e18021b5190c75f75aed45462`. O orquestrador neste código é `ConnectorRuntime.syncPull`. Não foi verificada a identidade da imagem produtiva.
+- Os adaptadores cognitivo e comercial recusam, antes de `fetch`, escopo inválido, correlação/timeout inválidos, segredo ausente ou curto e origem/URL incompatível. O teste HTTP direto não executa esses guardas. Os dois exigem `productId`; a coluna `fmcc_source_definition.product_id` aceita NULL e o repositório o converte em `undefined`. É a primeira verificação ainda não demonstrada no relato, não uma causa produtiva confirmada.
+- O fluxo normal de cadastro no Source Registry exige produto ativo do mesmo tenant e perfil NFCore correto. Se faltar o vínculo em registro legado, corrigir pelo cadastro governado, não por bypass no conector nem por alteração direta sem aprovação.
+- A candidata fornece motivos estáticos por pré-condição (por exemplo, `nfcore.scope_denied.product_unbound` e `nfcore_commercial.scope_denied.control_tenant_mismatch`) em `fmcc_sync_execution.error_message` e no evento `connector_sync_failed`. Erros desconhecidos continuam opacos; não expor conteúdo recebido, segredo nem mensagem livre. Se a gravação da falha falhar, registrar `failureRecorded:false` e relançar a exceção original. Nenhuma política de acesso, retry ou emissão fiscal foi afrouxada.
+- Diagnóstico somente leitura, com `$1` vinculado ao tenant aprovado: conferir `source_type`, `product_id IS NOT NULL` e se o produto correspondente tem o mesmo tenant, slug `nfcore` e status `active`. Se ambos os vínculos estiverem corretos, conferir SHA da imagem, tenant do contexto de execução e presença/tamanho do segredo no processo (sem imprimir seu valor); olhar o motivo estático após publicação autorizada. Sem alteração em produção.
