@@ -16,3 +16,8 @@ Source inventory at base: `src/infrastructure/subscription/cakto-payment-provide
 
 ## Gate
 Tests use only synthetic fixtures, no payment, provider API, production changes, merge or deploy. Candidate CI and human review required; current physical routing/host cause remains separate.
+
+## Complemento operacional e gate de dependência (24/12)
+Coleta de leitura no host confirmou proxy iniciado 23/12 às 12:47:19 UTC, posterior aos erros 09:12:12 e 10:46:42 UTC; endpoints públicos retornaram 200 após recuperação. A relação temporal é consistente com indisponibilidade de infraestrutura, não prova mecanismo físico ou regra de firewall específica.
+
+CI inicial da #249: F21 51629058490 e Cognitive 51629058386 falharam somente no Runtime dependency audit por GHSA-q747-mqgr-4gh7/CVE-2026-141323. A dependência 1.7.12 já estava no base. Corrigida para 1.7.16 (versão mínima estável indicada pelo advisory oficial https://github.com/advisories/GHSA-q747-mqgr-4gh7), adaptador Drizzle na mesma versão e lock re-resolvido exclusivamente dos nós Better Auth afetados, sem force, legacy-peer-deps ou alteração do gate. Local: npm ci reproduzível, npm audit --omit=dev --audit-level=high retornou zero vulnerabilidades, typecheck e regressões P0 25/25 PASS. O Command usa organização/email+senha em src/infrastructure/auth/auth.ts; não foi identificado plugin phone-number no código. Nenhum dado de usuário, migration ou segredo manipulado. A atualização ainda exige CI/auth PostgreSQL e aprovação antes de deploy.
