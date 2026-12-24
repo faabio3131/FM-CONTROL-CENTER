@@ -21,10 +21,10 @@
     "security:glob": "node --test tests/picomatch-security.test.mjs"
   },
   "dependencies": {
-    "@better-auth/drizzle-adapter": "1.7.12",
+    "@better-auth/drizzle-adapter": "1.7.16",
     "@fontsource/plus-jakarta-sans": "^5.3.0",
     "@fontsource/sora": "^5.3.0",
-    "better-auth": "1.7.12",
+    "better-auth": "1.7.16",
     "drizzle-orm": "0.45.2",
     "next": "16.4.6",
     "pg": "8.23.0",
