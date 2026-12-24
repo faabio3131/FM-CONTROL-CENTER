@@ -20,7 +20,7 @@ const TRIAL_METRICS = new Set([
 
 function temporalLabel(value?: MetricView | null): string {
   if (!value) return "Período indisponível";
-  if (value.asOf) return `As of: ${value.asOf.toISOString()}`;
+  if (value.asOf) return `Referência: ${new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Sao_Paulo" }).format(value.asOf)}`;
   if (value.periodStart || value.periodEnd) {
     return `Período: ${value.periodStart?.toISOString() ?? "?"} → ${value.periodEnd?.toISOString() ?? "?"}`;
   }

@@ -10,5 +10,6 @@ import "@fontsource/plus-jakarta-sans/700.css";
 import "./globals.css";
 import "./command-auth-premium.css";
 import "./fm-identity.css";
+import "./fm-command-obsidian.css";
 export const metadata: Metadata={title:"FM Command | FM Tecnologia IA",description:"Centro governado de inteligência e operação empresarial."};
 export default function RootLayout({children}:Readonly<{children:React.ReactNode}>){return <html lang="pt-BR"><body>{children}</body></html>}

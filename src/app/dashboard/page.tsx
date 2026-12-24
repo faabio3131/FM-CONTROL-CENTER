@@ -15,6 +15,9 @@ import { PostgresMetricStore } from "@/infrastructure/metrics/postgres-metric-st
 import { PostgresOperationalHealthRepository } from "@/infrastructure/operations/postgres-health-repository";
 import { PostgresProductRepository } from "@/infrastructure/products/postgres-product-repository";
 import { rotuloAtualidade, rotuloAutoridadeFonte, rotuloMetrica, rotuloQualidade, rotuloSeveridadeAlerta, rotuloStatusDefinicao, rotuloStatusProduto } from "@/presentation/pt-br";
+import { EXECUTIVE_METRIC_TARGETS } from "@/domain/metrics/registry";
+import { CHART_COLORS, RingChart, TimeSeriesChart } from "@/presentation/charts/command-charts";
+import { buildMonthlyCurrencySeries } from "@/presentation/charts/metric-series";
 import { CoreQueryForm } from "./core-query-form";
 import { ProductComparisonForm } from "./product-comparison-form";
 import { ProductCreateForm } from "./product-create-form";
@@ -73,6 +76,15 @@ export default async function DashboardPage() {
       kordenaCommercial: false,
     })),
   ]);
+  // Série mensal de caixa recebido por produto: somente valores governados do Metric Engine.
+  const cashHistories = await Promise.all(products.slice(0, 6).map(async (product) => ({
+    productId: product.id,
+    productName: product.name,
+    values: await metricService.history(context, "revenue.cash_collected", product.id, 24).catch(() => []),
+  })));
+  const cashSeries = buildMonthlyCurrencySeries(cashHistories, CHART_COLORS);
+  const implementedTargets = EXECUTIVE_METRIC_TARGETS.filter((target) => target.definitionStatus === "implemented").length;
+  const pendingTargets = EXECUTIVE_METRIC_TARGETS.length - implementedTargets;
   const governedAvailable = metrics.filter(({ value }) => value?.value !== null && value).length;
   const activeProducts = products.filter((product) => product.status === "active").length;
   const activeAlerts = alertOverview.occurrences.filter((occurrence) => occurrence.status === "active").length;
@@ -94,10 +106,24 @@ export default async function DashboardPage() {
           <strong>{activeAlerts}</strong>
           <small>{activeAlerts > 0 ? "alertas ativos com regra governada" : "nenhum alerta ativo governado"}</small>
         </article>
-        <article className="command-card">
+        <article className="command-card command-card-coverage">
           <span>Cobertura factual</span>
-          <strong>{governedAvailable}/{metrics.length}</strong>
-          <small>métricas com valor governado disponível agora</small>
+          <div className="command-coverage-row">
+            <RingChart
+              title="Cobertura factual"
+              size={64}
+              showLegend={false}
+              centerLabel=""
+              centerValue=""
+              segments={[
+                { label: "Com valor governado", value: governedAvailable, color: "#22D3EE" },
+                { label: "Sem valor", value: metrics.length - governedAvailable, color: "#1E293B" },
+              ]}
+              emptyReason="Nenhuma métrica com valor governado ainda."
+            />
+            <strong>{governedAvailable}/{metrics.length}</strong>
+          </div>
+          <small>métricas com valor governado disponível agora · {implementedTargets} implementadas, {pendingTargets} com semântica pendente</small>
         </article>
         <article className="command-card">
           <span>Produtos ativos</span>
@@ -109,6 +135,26 @@ export default async function DashboardPage() {
           <strong>Governado</strong>
           <small><a href="#core-title">Consultar com evidência</a></small>
         </article>
+      </section>
+
+      <section className="panel fm-chart-panel" aria-labelledby="dashboard-cash-series-title">
+        <div className="command-rail-heading">
+          <div>
+            <span className="eyebrow">Motor de Métricas · Caixa recebido</span>
+            <h2 id="dashboard-cash-series-title">Caixa recebido por produto</h2>
+          </div>
+          <Link href="/dashboard/finance">Abrir financeiro</Link>
+        </div>
+        <TimeSeriesChart
+          title="Caixa recebido por produto"
+          series={cashSeries.series}
+          labels={cashSeries.labels}
+          currency={cashSeries.currency ?? undefined}
+          emptyReason={products.length ? "Ainda não há ao menos dois períodos de caixa recebido governado por produto." : "Nenhum produto configurado no escopo autorizado."}
+        />
+        {cashSeries.excludedCurrencies.length ? (
+          <p className="fm-chart-note">Valores em {cashSeries.excludedCurrencies.join(", ")} não aparecem neste gráfico: moedas diferentes não são somadas nem convertidas.</p>
+        ) : null}
       </section>
 
       <section className="command-home-stage" aria-label="Command Core e operação">
@@ -228,7 +274,7 @@ export default async function DashboardPage() {
 
       <section className="foundation-grid" aria-label="Inteligência empresarial">
         <Link href="/dashboard/finance"><strong>Financeiro</strong><span>F12 · dados governados</span></Link>
-        <Link href="/dashboard/growth"><strong>Growth / Comercial</strong><span>F13 · funil governado</span></Link>
+        <Link href="/dashboard/growth"><strong>Comercial e crescimento</strong><span>F13 · funil governado</span></Link>
         <Link href="/dashboard/operations"><strong>Operações / SRE</strong><span>F14 · sinais operacionais</span></Link>
         <Link href="/dashboard/customers"><strong>Clientes / Uso / Suporte</strong><span>F15 · agregados governados</span></Link>
         <Link href="/dashboard/intelligence"><strong>Inteligência Executiva</strong><span>F16 · análise avançada governada</span></Link>

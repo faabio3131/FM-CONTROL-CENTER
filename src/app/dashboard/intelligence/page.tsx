@@ -41,7 +41,7 @@ export default async function IntelligencePage() {
 
       <section className="executive-section">
         <div className="section-heading">
-          <div><span className="eyebrow">Evidence Pack</span><h2>Sinais multi-domínio</h2></div>
+          <div><span className="eyebrow">Pacote de evidências</span><h2>Sinais multi-domínio</h2></div>
           <p>Correlação cognitiva usa somente métricas governadas e não implica causalidade.</p>
         </div>
         <div className="metric-grid">

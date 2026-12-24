@@ -50,24 +50,11 @@ test("abertura premium do FM Command exibe o Core e permanece responsiva", async
   await page.setViewportSize({ width: 1366, height: 768 });
   await page.goto("/sign-in");
 
-  const approvedArtwork = page.getByRole("img", { name: "FM Command" });
-  await expect(approvedArtwork).toBeVisible();
-  await expect(approvedArtwork).toHaveCSS("mix-blend-mode", "screen");
-  await expect
-    .poll(() =>
-      approvedArtwork.evaluate((image) => ({
-        complete: (image as HTMLImageElement).complete,
-        width: (image as HTMLImageElement).naturalWidth,
-        height: (image as HTMLImageElement).naturalHeight,
-        source: (image as HTMLImageElement).currentSrc,
-      })),
-    )
-    .toMatchObject({
-      complete: true,
-      width: 650,
-      height: 650,
-      source: expect.stringContaining("data:image/webp;base64,"),
-    });
+  const wordmark = page.getByRole("img", { name: "FM Command" });
+  await expect(wordmark).toBeVisible();
+  await expect(wordmark).toContainText("FM");
+  await expect(wordmark).toContainText("COMMAND");
+  await expect(page.locator(".command-auth-core-stage img")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Acesse sua conta" })).toBeVisible();
   await expect(page.getByText("Comande sua operação com")).toBeVisible();
   await expect(page.getByText("inteligência governada.")).toBeVisible();
@@ -82,7 +69,7 @@ test("abertura premium do FM Command exibe o Core e permanece responsiva", async
   const desktopLayout = await page.evaluate(() => {
     const hero = document.querySelector(".command-auth-hero")?.getBoundingClientRect();
     const copy = document.querySelector(".command-auth-copy")?.getBoundingClientRect();
-    const artwork = document.querySelector(".command-approved-artwork")?.getBoundingClientRect();
+    const artwork = document.querySelector(".command-auth-wordmark")?.getBoundingClientRect();
     const card = document.querySelector(".command-auth-card")?.getBoundingClientRect();
     const benefits = document.querySelector(".command-auth-benefits")?.getBoundingClientRect();
 
@@ -102,7 +89,7 @@ test("abertura premium do FM Command exibe o Core e permanece responsiva", async
   expect(desktopLayout.card).toBeTruthy();
   expect(desktopLayout.benefits).toBeTruthy();
   expect(desktopLayout.copy!.height).toBeLessThan(360);
-  expect(desktopLayout.artwork!.width).toBeLessThanOrEqual(410);
+  expect(desktopLayout.artwork!.width).toBeLessThanOrEqual(420);
   expect(desktopLayout.card!.width).toBeLessThanOrEqual(450);
   expect(desktopLayout.card!.right).toBeLessThanOrEqual(desktopLayout.viewportWidth);
   expect(desktopLayout.card!.bottom).toBeLessThanOrEqual(desktopLayout.viewportHeight);
