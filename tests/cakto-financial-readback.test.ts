@@ -50,6 +50,21 @@ describe("Cakto authenticated financial READ independent contract",()=>{
     fixture.setFailure(null);
     expect(await confirm()).not.toBeNull();
   });
+  it.each([false,true])("accepts number and exact decimal text in the authenticated order, credit=%s",async credit=>{
+    const {fixture,event,confirm,payment}=setup(credit);
+    const original=fixture.orders.get(payment)!;
+    const amount=credit?19.9:147;
+    for(const value of [amount,amount.toFixed(2)]){
+      fixture.orders.set(payment,{...original,amount:value,product:{...original.product as object,price:value},
+        commissionValue:value,commissionAdditionalInstallmentInterest:value});
+      const proof=await confirm();
+      expect(proof?.event.amount).toEqual(event.amount);
+    }
+    for(const invalid of ["1.00",amount.toFixed(2)+"1"," "+amount,"1e2",null,true]){
+      fixture.orders.set(payment,{...original,amount:invalid});
+      await expect(confirm()).rejects.toThrow("cakto.readback_binding_invalid");
+    }
+  });
   it("validates recurring subscription, renewal membership and parent anchor, including late and cancel",async()=>{
     const {fixture,event,confirm,register,payment,invoice}=setup();
     const sid=String(fixture.orders.get(payment)!.subscription);

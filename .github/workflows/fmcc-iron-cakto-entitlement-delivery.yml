@@ -14,6 +14,7 @@ concurrency:
 
 jobs:
   deliver:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -55,11 +56,24 @@ jobs:
           response_file="$(mktemp)"
           trap 'rm -f "$response_file"' EXIT
           correlation="fmcc-cakto-iron-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          status="$(curl --silent --show-error --max-time 35 --output "$response_file" --write-out '%{http_code}' \
+          if status="$(curl --disable --silent --connect-timeout 15 --max-time 35 --output "$response_file" --write-out '%{http_code}' \
             --request POST \
             --header "Authorization: Bearer $FMCC_IRON_ENTITLEMENT_WORKER_SECRET" \
             --header "X-Correlation-ID: $correlation" \
-            "${FMCC_AUTOMATION_BASE_URL%/}/api/internal/automation/iron/entitlements/drain")"
+            "${FMCC_AUTOMATION_BASE_URL%/}/api/internal/automation/iron/entitlements/drain")"; then
+            :
+          else
+            rc=$?
+            case "$rc" in
+              5|6) category=dns ;;
+              7) category=connection ;;
+              28) category=timeout ;;
+              35|51|60|77|90|91) category=tls ;;
+              *) category=transport ;;
+            esac
+            echo "::error::Cakto entitlement transport failed: $category (curl exit $rc; no automatic POST retry)."
+            exit "$rc"
+          fi
           if [[ "$status" != "200" ]]; then
             echo "::error::Cakto entitlement worker returned HTTP $status (body intentionally suppressed)."
             exit 1
