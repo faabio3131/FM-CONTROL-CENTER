@@ -36,6 +36,10 @@ on:
       - "tests/iron-asaas-atomic-reconciliation*.test.ts"
       - "tests/iron-commercial-plan-activation-postgres.test.ts"
       - "src/app/api/billing/products/**"
+      - "src/app/api/billing/nfcore/**"
+      - "src/app/api/webhooks/nfcore/**"
+      - "src/app/api/internal/billing/nfcore/**"
+      - "tests/nfcore-*.test.ts"
       - "drizzle/**"
       - "scripts/billing-postgres-certification.mjs"
       - "scripts/assert-billing-certification-db.mjs"
@@ -135,6 +139,11 @@ jobs:
           FMCC_CAKTO_DB_CERTIFICATION: "1"
           BETTER_AUTH_SECRET: "ci-ephemeral-iron-cakto-auth-secret-20261109"
         run: npx vitest run tests/cakto-iron-product-billing.integration.test.ts tests/iron-upgrade-at-renewal.integration.test.ts
+      - name: Certify NFCore sold through Command + Cakto in real PostgreSQL
+        env:
+          FMCC_CAKTO_DB_CERTIFICATION: "1"
+          BETTER_AUTH_SECRET: "ci-ephemeral-nfcore-command-auth-secret-20261225"
+        run: npx vitest run tests/nfcore-command-commerce.integration.test.ts tests/nfcore-command-commerce.unit.test.ts
       - name: Certify Cakto provider, commerce and S2S worker
         env:
           BETTER_AUTH_SECRET: "ci-ephemeral-iron-cakto-auth-secret-20261109"
