@@ -1,0 +1,116 @@
+name: FMCC NFCore Commerce Worker
+
+# NFCore sold only through FM Command + Cakto (Bloco Comercial 1). OFF by default:
+# the schedule runs only when the repository variable
+# FMCC_NFCORE_COMMERCE_WORKER_ENABLED is exactly "true", which the owner sets at
+# the commercial go-live. The server keeps its own switch
+# (FMCC_NFCORE_COMMERCE_WORKER_ENABLED=YES in the runtime .env) and token.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/5 * * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fmcc-nfcore-commerce-worker
+  cancel-in-progress: false
+
+jobs:
+  deliver:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.FMCC_NFCORE_COMMERCE_WORKER_ENABLED == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      FMCC_NFCORE_COMMERCE_WORKER_ENABLED: ${{ vars.FMCC_NFCORE_COMMERCE_WORKER_ENABLED }}
+      FMCC_AUTOMATION_BASE_URL: ${{ vars.FMCC_AUTOMATION_BASE_URL }}
+      FMCC_NFCORE_COMMERCE_WORKER_SECRET: ${{ secrets.FMCC_NFCORE_COMMERCE_WORKER_SECRET }}
+    steps:
+      - name: Enforce NFCore commerce activation gate
+        id: gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$FMCC_NFCORE_COMMERCE_WORKER_ENABLED" || "$FMCC_NFCORE_COMMERCE_WORKER_ENABLED" == "false" ]]; then
+            echo "::notice::NFCore commerce worker is off until the owner enables it at the commercial go-live."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$FMCC_NFCORE_COMMERCE_WORKER_ENABLED" != "true" ]]; then
+            echo "::error::NFCore worker activation must be explicitly true or false; no operation executed."
+            exit 1
+          fi
+          if [[ -z "$FMCC_AUTOMATION_BASE_URL" || -z "$FMCC_NFCORE_COMMERCE_WORKER_SECRET" ]]; then
+            echo "::error::NFCore worker enabled but automation URL/secret missing."
+            exit 1
+          fi
+          case "$FMCC_AUTOMATION_BASE_URL" in
+            https://app.fmcommand.com.br|https://app.fmcommand.com.br/) ;;
+            *) echo "::error::NFCore worker URL must be the approved FM Command V1 HTTPS host."; exit 1 ;;
+          esac
+          echo "::add-mask::$FMCC_NFCORE_COMMERCE_WORKER_SECRET"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Confirm up to twelve Cakto observations, then deliver up to twelve NFCore events
+        if: steps.gate.outputs.ready == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          response_file="$(mktemp)"
+          trap 'rm -f "$response_file"' EXIT
+          failures=0
+          drain() {
+            local stage="$1" correlation="fmcc-nfcore-$1-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" status rc category result
+            for i in $(seq 1 12); do
+              if status="$(curl --disable --silent --connect-timeout 15 --max-time 35 --output "$response_file" --write-out '%{http_code}' \
+                --request POST \
+                --header "Authorization: Bearer $FMCC_NFCORE_COMMERCE_WORKER_SECRET" \
+                --header "X-Correlation-ID: $correlation" \
+                "${FMCC_AUTOMATION_BASE_URL%/}/api/internal/billing/nfcore/$stage/process-one")"; then
+                :
+              else
+                rc=$?
+                case "$rc" in
+                  5|6) category=dns ;;
+                  7) category=connection ;;
+                  28) category=timeout ;;
+                  35|51|60|77|90|91) category=tls ;;
+                  *) category=transport ;;
+                esac
+                echo "::error::NFCore $stage transport failed: $category (curl exit $rc; no automatic POST retry)."
+                exit "$rc"
+              fi
+              if [[ "$status" != "200" ]]; then
+                echo "::error::NFCore $stage worker returned HTTP $status (body intentionally suppressed)."
+                exit 1
+              fi
+              set +e
+              python3 - "$response_file" "$stage" <<'PY'
+          import json, sys
+          try:
+              with open(sys.argv[1], encoding="utf-8") as response:
+                  result = json.load(response)
+          except (OSError, ValueError):
+              sys.exit("NFCore worker response is not valid JSON")
+          state = result.get("result") if isinstance(result, dict) else None
+          if state not in ("idle", "applied", "delivered", "ignored", "retry", "blocked"):
+              sys.exit(2)
+          print("NFCore " + sys.argv[2] + " result: " + state)
+          sys.exit(3 if state == "idle" else 4 if state in ("retry", "blocked") else 0)
+          PY
+              result=$?
+              set -e
+              case "$result" in
+                0) ;;
+                3) break ;;
+                4) failures=1 ;;
+                *) exit 1 ;;
+              esac
+            done
+          }
+          # Order matters: a payment is confirmed in Cakto first, then delivered.
+          drain inbox
+          drain outbox
+          exit "$failures"

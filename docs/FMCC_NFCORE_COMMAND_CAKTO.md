@@ -38,3 +38,10 @@ Cakto; a venda direta Cakto → NFCore foi desligada no NFCore (nf-core-v001 #75
   `subscription_plan_changed` com plano e cotas novos. A recorrência antiga deve
   ser cancelada na Cakto; avisos dela são ignorados, estornos dela ainda revogam.
 - Worker desligado por padrão (`FMCC_NFCORE_COMMERCE_WORKER_ENABLED`), token próprio.
+- Agendador: `.github/workflows/fmcc-nfcore-commerce-worker.yml`, a cada 5 minutos,
+  confere até 12 observações na Cakto (`inbox`) e depois entrega até 12 eventos ao
+  NFCore (`outbox`). Nasce **desligado**: o job agendado só roda com a variável do
+  repositório `FMCC_NFCORE_COMMERCE_WORKER_ENABLED=true`, que o dono liga na virada
+  comercial, junto com o segredo `FMCC_NFCORE_COMMERCE_WORKER_SECRET` (o mesmo valor
+  do `.env` do servidor) e `FMCC_NFCORE_COMMERCE_WORKER_ENABLED=YES` no servidor.
+  Sem a variável, ou com `false`, nada é chamado.
