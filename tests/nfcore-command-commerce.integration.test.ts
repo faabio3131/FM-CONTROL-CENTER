@@ -179,22 +179,23 @@ describe("NFCore sold through FM Command + Cakto (real PostgreSQL)", () => {
     expect(await commerce.processInboxOne(api.transport)).toBe("idle");
     expect(await outbox(sck)).toEqual([{ seq: 1, event_type: "sale_confirmed" }, { seq: 2, event_type: "subscription_renewed" }]);
 
-    // Codex P1: a worker whose claim was taken over during the Cakto readback writes nothing.
-    const late = webhook(api, "subscription_late", sck, "offer_nfc_pro");
+    // Codex P1: a worker whose claim was taken over during the Cakto readback writes nothing
+    // (here a chargeback that would otherwise revoke).
+    const late = webhook(api, "chargeback", sck, "offer_nfc_pro", renewal.id);
     expect(await commerce.acceptWebhook(late.headers, late.raw)).toBe("queued");
     let stolen = false;
     const stealing: typeof fetch = async (input, init) => {
       if (!stolen && init?.method === "GET") {
         stolen = true;
         await pool.query(`UPDATE fmcc_nfcore_cakto_inbox SET claim_token=gen_random_uuid(),
-          lease_until=now()+interval '90 seconds' WHERE payment_id=$1`, [late.id]);
+          lease_until=now()+interval '90 seconds' WHERE event_key='refund:'||$1`, [late.id]);
       }
       return api.transport(input, init);
     };
     expect(await commerce.processInboxOne(stealing)).toBe("ignored");
     expect(stolen).toBe(true);
     expect(await outbox(sck)).toHaveLength(2);
-    expect((await pool.query("SELECT status FROM fmcc_nfcore_cakto_inbox WHERE payment_id=$1", [late.id])).rows[0].status)
+    expect((await pool.query("SELECT status FROM fmcc_nfcore_cakto_inbox WHERE event_key='refund:'||$1", [late.id])).rows[0].status)
       .toBe("processing");
 
     // Codex P1: delivery follows the sequence assigned under the link lock, not created_at.
