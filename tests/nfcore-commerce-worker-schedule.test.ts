@@ -32,7 +32,7 @@ describe("NFCore commerce worker schedule is born OFF", () => {
         const output = join(dir, "output");
         rmSync(output, { force: true });
         const result = spawnSync("bash", ["-c", step("gate")], {
-          env: { PATH: process.env.PATH, GITHUB_OUTPUT: output, ...BASE, ...values }, encoding: "utf8",
+          env: { PATH: process.env.PATH, GITHUB_OUTPUT: output, ...BASE, ...values, NODE_ENV: "test" }, encoding: "utf8",
         });
         return { status: result.status, output: result.status === 0 ? readFileSync(output, "utf8") : "" };
       };
@@ -71,7 +71,7 @@ describe("NFCore commerce worker schedule is born OFF", () => {
         const result = spawnSync("bash", ["-c", step("drain")], {
           env: { PATH: dir + ":" + process.env.PATH, ANSWERS_INBOX: inbox, ANSWERS_OUTBOX: outbox,
             FMCC_AUTOMATION_BASE_URL: "https://app.fmcommand.com.br", FMCC_NFCORE_COMMERCE_WORKER_SECRET: "synthetic-test-only",
-            GITHUB_RUN_ID: "1", GITHUB_RUN_ATTEMPT: "1" },
+            GITHUB_RUN_ID: "1", GITHUB_RUN_ATTEMPT: "1", NODE_ENV: "test" },
           encoding: "utf8",
         });
         return { status: result.status, calls: readFileSync(log, "utf8").trim().split("\n") };
