@@ -5,6 +5,10 @@
 --    for the same order never become two paid cycles.
 -- 2) Delivery order is a per-subscription sequence assigned under the
 --    acquisition-link row lock, never the transaction-start created_at.
+-- Additive only, as the Contabo deploy gate requires: the 0031 unique on
+-- (subscription, payment, source_event) stays and is strictly finer than the new
+-- event key (class + payment), so it never blocks a row the event key allows;
+-- the 0031 created_at index stays unused next to the new seq index.
 ALTER TABLE fmcc_nfcore_cakto_inbox ADD COLUMN event_key text;
 --> statement-breakpoint
 UPDATE fmcc_nfcore_cakto_inbox SET event_key = CASE
@@ -17,16 +21,6 @@ ALTER TABLE fmcc_nfcore_cakto_inbox ALTER COLUMN event_key SET NOT NULL;
 --> statement-breakpoint
 ALTER TABLE fmcc_nfcore_cakto_inbox ADD CONSTRAINT fmcc_nfcore_cakto_inbox_event_key_ck
   CHECK (event_key ~ '^(pay|late|refund|cancel):[A-Za-z0-9_-]{6,128}$');
---> statement-breakpoint
-DO $$
-DECLARE previous text;
-BEGIN
-  FOR previous IN SELECT conname FROM pg_constraint
-    WHERE conrelid = 'fmcc_nfcore_cakto_inbox'::regclass AND contype = 'u'
-  LOOP
-    EXECUTE format('ALTER TABLE fmcc_nfcore_cakto_inbox DROP CONSTRAINT %I', previous);
-  END LOOP;
-END $$;
 --> statement-breakpoint
 ALTER TABLE fmcc_nfcore_cakto_inbox ADD CONSTRAINT fmcc_nfcore_cakto_inbox_event_key_uq
   UNIQUE (tenant_id, product_id, subscription_id, event_key);
@@ -49,6 +43,4 @@ ALTER TABLE fmcc_nfcore_event_outbox ADD CONSTRAINT fmcc_nfcore_event_outbox_seq
 --> statement-breakpoint
 ALTER TABLE fmcc_nfcore_event_outbox ADD CONSTRAINT fmcc_nfcore_event_outbox_seq_uq UNIQUE (subscription_id, seq);
 --> statement-breakpoint
-DROP INDEX fmcc_nfcore_event_outbox_order_idx;
---> statement-breakpoint
-CREATE INDEX fmcc_nfcore_event_outbox_order_idx ON fmcc_nfcore_event_outbox(tenant_id,product_id,subscription_id,seq);
+CREATE INDEX fmcc_nfcore_event_outbox_seq_idx ON fmcc_nfcore_event_outbox(tenant_id,product_id,subscription_id,seq);
