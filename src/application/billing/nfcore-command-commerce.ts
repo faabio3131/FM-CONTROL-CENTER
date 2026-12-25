@@ -14,11 +14,15 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SOURCE_EVENTS = new Set(["purchase_approved", "subscription_renewed", "subscription_late_recovered",
   "refund", "chargeback", "subscription_canceled", "subscription_late", "subscription_renewal_refused"]);
 const MAX_ATTEMPTS = 12;
+const EVENT_KEY = /^(pay|late|refund|cancel):[A-Za-z0-9_-]{6,128}$/;
+const PAYMENT_SUCCESS = new Set(["purchase_approved", "subscription_renewed", "subscription_late_recovered"]);
+/** Thrown inside the effect transaction when this worker no longer owns the inbox claim. */
+class ClaimLost extends Error {}
 type Link = { subscription_id: string; customer_id: string; acquisition_id: string; plan_code: string;
   nfcore_plan_id: string; nfcore_price_id: string; cakto_offer_id: string; opened: boolean;
-  last_invoice_ref: string | null; pending_plan_code: string | null; pending_nfcore_plan_id: string | null;
+  last_invoice_ref: string | null; next_event_seq: string; pending_plan_code: string | null; pending_nfcore_plan_id: string | null;
   pending_nfcore_price_id: string | null; pending_cakto_offer_id: string | null };
-type InboxJob = { id: string; subscription_id: string; payment_id: string; source_event: string;
+type InboxJob = { id: string; subscription_id: string; payment_id: string; source_event: string; event_key: string;
   observation: Omit<PaymentEvent, "occurredAt"> & { occurredAt: string }; attempts: number; claim_token: string };
 type OutboxJob = { id: string; envelope: Record<string, unknown>; attempts: number; claim_token: string };
 export type WorkerResult = "idle" | "applied" | "delivered" | "ignored" | "retry" | "blocked";
@@ -100,16 +104,31 @@ export class NfcoreCommandCommerce {
     if (!event || event.offerInterval === "one_time") return "ignored";
     const source = String((JSON.parse(raw) as { event?: unknown }).event ?? "");
     if (!SOURCE_EVENTS.has(source)) return "ignored";
-    if (!event.paymentRef || !UUID.test(event.paymentRef) || !UUID.test(event.subscriptionRef))
+    if (!event.paymentRef || !UUID.test(event.paymentRef) || !UUID.test(event.subscriptionRef)
+      || !EVENT_KEY.test(event.eventId))
       throw new WebhookRejectedError("webhook.body_invalid");
+    // One fact per order: the provider's normalized key (pay:/late:/refund:/cancel: + order),
+    // so two payment-success notices for one order can never become two paid cycles.
     const result = await this.db.query(`INSERT INTO fmcc_nfcore_cakto_inbox
-      (tenant_id,product_id,subscription_id,payment_id,source_event,observation,fingerprint)
-      SELECT $1,$2,l.subscription_id,$4,$5,$6,$7 FROM fmcc_nfcore_acquisition_link l
+      (tenant_id,product_id,subscription_id,payment_id,source_event,event_key,observation,fingerprint)
+      SELECT $1,$2,l.subscription_id,$4,$5,$6,$7,$8 FROM fmcc_nfcore_acquisition_link l
       WHERE l.tenant_id=$1 AND l.product_id=$2 AND l.subscription_id=$3
-      ON CONFLICT(tenant_id,product_id,subscription_id,payment_id,source_event) DO NOTHING RETURNING id`,
-      [this.config.tenantId, this.config.productId, event.subscriptionRef, event.paymentRef, source,
+      ON CONFLICT ON CONSTRAINT fmcc_nfcore_cakto_inbox_event_key_uq DO NOTHING RETURNING id`,
+      [this.config.tenantId, this.config.productId, event.subscriptionRef, event.paymentRef, source, event.eventId,
         JSON.stringify(event), createHash("sha256").update(raw).digest("hex")]);
     if (result.rowCount === 1) return "queued";
+    if (source === "purchase_approved") {
+      // The same paid order seen first as a renewal of a subscription that is not open yet:
+      // the opening sale is the stronger fact for that one payment, so it takes the row over.
+      const upgraded = await this.db.query(`UPDATE fmcc_nfcore_cakto_inbox i SET source_event='purchase_approved',
+        observation=$5,updated_at=now() FROM fmcc_nfcore_acquisition_link l
+        WHERE i.tenant_id=$1 AND i.product_id=$2 AND i.subscription_id=$3 AND i.event_key=$4
+          AND i.source_event IN ('subscription_renewed','subscription_late_recovered')
+          AND i.status IN ('pending','retry','processing')
+          AND l.subscription_id=i.subscription_id AND NOT l.opened RETURNING i.id`,
+        [this.config.tenantId, this.config.productId, event.subscriptionRef, event.eventId, JSON.stringify(event)]);
+      if (upgraded.rowCount === 1) return "queued";
+    }
     const known = await this.db.query(`SELECT 1 FROM fmcc_nfcore_acquisition_link WHERE tenant_id=$1 AND product_id=$2
       AND subscription_id=$3`, [this.config.tenantId, this.config.productId, event.subscriptionRef]);
     return known.rowCount ? "duplicate" : "ignored";
@@ -134,7 +153,7 @@ export class NfcoreCommandCommerce {
       WHERE id=(SELECT q.id FROM fmcc_nfcore_cakto_inbox q WHERE q.tenant_id=$1 AND q.product_id=$2 AND q.attempts<$4
         AND ((q.status IN ('pending','retry') AND q.available_at<=now()) OR (q.status='processing' AND q.lease_until<now()))
         ORDER BY q.created_at,q.id LIMIT 1 FOR UPDATE SKIP LOCKED)
-      RETURNING id,subscription_id,payment_id,source_event,observation,attempts,claim_token`,
+      RETURNING id,subscription_id,payment_id,source_event,event_key,observation,attempts,claim_token`,
       [this.config.tenantId, this.config.productId, randomUUID(), MAX_ATTEMPTS]);
     const job = claim.rows[0];
     if (!job) return "idle";
@@ -156,6 +175,11 @@ export class NfcoreCommandCommerce {
     const verified = confirmed.event;
     try {
       const outcome = await this.tx(async client => {
+        // Fencing: lock this inbox row and prove the claim is still ours before any effect.
+        // A worker whose lease expired and was reclaimed (or settled) writes nothing.
+        const owned = await client.query(`SELECT 1 FROM fmcc_nfcore_cakto_inbox WHERE id=$1 AND claim_token=$2
+          AND status='processing' FOR UPDATE`, [job.id, job.claim_token]);
+        if (owned.rowCount !== 1) throw new ClaimLost();
         const linkRow = await client.query<Link>(`SELECT * FROM fmcc_nfcore_acquisition_link WHERE tenant_id=$1
           AND product_id=$2 AND subscription_id=$3 FOR UPDATE`,
           [this.config.tenantId, this.config.productId, job.subscription_id]);
@@ -167,21 +191,33 @@ export class NfcoreCommandCommerce {
         const transition = nfcoreTransition(job.source_event, link.opened, role);
         if (transition === "wait") return "wait" as const;
         if (transition === "ignore") {
-          await client.query(`UPDATE fmcc_nfcore_cakto_inbox SET status='ignored',last_error_code='nfcore.superseded_offer',
-            lease_until=NULL,claim_token=NULL,updated_at=now() WHERE id=$1 AND claim_token=$2`, [job.id, job.claim_token]);
+          const settled = await client.query(`UPDATE fmcc_nfcore_cakto_inbox SET status='ignored',
+            last_error_code='nfcore.superseded_offer',lease_until=NULL,claim_token=NULL,updated_at=now()
+            WHERE id=$1 AND claim_token=$2`, [job.id, job.claim_token]);
+          if (settled.rowCount !== 1) throw new ClaimLost();
           return "ignored" as const;
         }
         const planId = transition.planChange ? link.pending_nfcore_plan_id! : link.nfcore_plan_id;
         const priceId = transition.planChange ? link.pending_nfcore_price_id! : link.nfcore_price_id;
         const envelope = nfcoreEnvelope(this.config, {
-          eventId: `cakto-${job.payment_id}-${job.source_event}`, eventType: transition.eventType,
+          eventId: `cakto-${job.event_key}`, eventType: transition.eventType,
           occurredAt: verified.occurredAt, customerId: link.customer_id, subscriptionId: link.subscription_id,
           invoiceRef: job.payment_id, acquisitionId: link.acquisition_id, planId, priceId,
         });
-        await client.query(`INSERT INTO fmcc_nfcore_event_outbox(tenant_id,product_id,subscription_id,event_id,event_type,envelope)
-          VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(tenant_id,product_id,event_id) DO NOTHING`,
-          [this.config.tenantId, this.config.productId, link.subscription_id, envelope.event_id, envelope.event_type,
-            JSON.stringify(envelope)]);
+        // Delivery order = this sequence, assigned while the link row lock is held.
+        const sequence = await client.query<{ next_event_seq: string }>(`UPDATE fmcc_nfcore_acquisition_link
+          SET next_event_seq=next_event_seq+1 WHERE subscription_id=$1 RETURNING next_event_seq`, [link.subscription_id]);
+        const inserted = await client.query(`INSERT INTO fmcc_nfcore_event_outbox(tenant_id,product_id,subscription_id,seq,
+          event_id,event_type,envelope) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(tenant_id,product_id,event_id) DO NOTHING`,
+          [this.config.tenantId, this.config.productId, link.subscription_id, sequence.rows[0].next_event_seq,
+            envelope.event_id, envelope.event_type, JSON.stringify(envelope)]);
+        if (inserted.rowCount !== 1) {
+          // The same fact was already queued: settle without a second effect.
+          const settled = await client.query(`UPDATE fmcc_nfcore_cakto_inbox SET status='applied',last_error_code=NULL,
+            lease_until=NULL,claim_token=NULL,updated_at=now() WHERE id=$1 AND claim_token=$2`, [job.id, job.claim_token]);
+          if (settled.rowCount !== 1) throw new ClaimLost();
+          return "applied" as const;
+        }
         if (transition.planChange) {
           await client.query(`UPDATE fmcc_nfcore_acquisition_link SET plan_code=pending_plan_code,
             nfcore_plan_id=pending_nfcore_plan_id,nfcore_price_id=pending_nfcore_price_id,cakto_offer_id=pending_cakto_offer_id,
@@ -197,8 +233,9 @@ export class NfcoreCommandCommerce {
         await client.query(`UPDATE fmcc_billing_subscription SET status=$4 WHERE tenant_id=$1 AND product_id=$2 AND id=$3
           AND status<>'cancelled'`, [this.config.tenantId, this.config.productId, link.subscription_id,
           transition.subscriptionStatus]);
-        await client.query(`UPDATE fmcc_nfcore_cakto_inbox SET status='applied',last_error_code=NULL,lease_until=NULL,
-          claim_token=NULL,updated_at=now() WHERE id=$1 AND claim_token=$2`, [job.id, job.claim_token]);
+        const applied = await client.query(`UPDATE fmcc_nfcore_cakto_inbox SET status='applied',last_error_code=NULL,
+          lease_until=NULL,claim_token=NULL,updated_at=now() WHERE id=$1 AND claim_token=$2`, [job.id, job.claim_token]);
+        if (applied.rowCount !== 1) throw new ClaimLost();
         return "applied" as const;
       });
       if (outcome === "ignored") return "ignored";
@@ -208,6 +245,7 @@ export class NfcoreCommandCommerce {
       }
       return outcome;
     } catch (error) {
+      if (error instanceof ClaimLost) return "ignored"; // another worker owns this job now
       const code = error instanceof NfcoreCommerceError ? error.code : "nfcore.inbox_unavailable";
       const blocked = error instanceof NfcoreCommerceError;
       await this.settleInbox(job.id, job.claim_token, blocked ? "blocked" : "retry", code, job.attempts);
@@ -228,7 +266,7 @@ export class NfcoreCommandCommerce {
       WHERE id=(SELECT o.id FROM fmcc_nfcore_event_outbox o WHERE o.tenant_id=$1 AND o.product_id=$2 AND o.attempts<$4
         AND ((o.status IN ('pending','retry') AND o.available_at<=now()) OR (o.status='processing' AND o.lease_until<now()))
         AND NOT EXISTS (SELECT 1 FROM fmcc_nfcore_event_outbox p WHERE p.tenant_id=o.tenant_id AND p.product_id=o.product_id
-          AND p.subscription_id=o.subscription_id AND p.status<>'delivered' AND (p.created_at,p.id)<(o.created_at,o.id))
+          AND p.subscription_id=o.subscription_id AND p.status<>'delivered' AND p.seq<o.seq)
         ORDER BY o.created_at,o.id LIMIT 1 FOR UPDATE SKIP LOCKED)
       RETURNING id,envelope,attempts,claim_token`,
       [this.config.tenantId, this.config.productId, randomUUID(), MAX_ATTEMPTS]);

@@ -225,6 +225,13 @@
       "when": 1796943600000,
       "tag": "0031_nfcore_command_commerce",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1797030000000,
+      "tag": "0032_nfcore_command_commerce_ordering",
+      "breakpoints": true
     }
   ]
 }

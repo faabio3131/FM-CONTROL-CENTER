@@ -19,7 +19,17 @@ Cakto; a venda direta Cakto → NFCore foi desligada no NFCore (nf-core-v001 #75
 - O webhook sozinho não libera nada: cada evento passa pela leitura autenticada da
   Cakto (`confirmFinancialEvent`) antes de virar evento para o NFCore.
 - Cada assinatura entrega um evento por vez, na ordem; um evento recusado pelo
-  NFCore (409) para os seguintes até revisão.
+  NFCore (409) para os seguintes até revisão. A ordem é a sequência `seq` gravada
+  com o lock da assinatura (`fmcc_nfcore_acquisition_link.next_event_seq`), nunca
+  o `created_at` (migração 0032).
+- Um pedido da Cakto é um fato só: a caixa de entrada deduplica pela chave
+  normalizada do provedor (`pay:`, `late:`, `refund:`, `cancel:` + pedido), então
+  `subscription_renewed` e `subscription_late_recovered` do mesmo pedido geram um
+  único ciclo pago. Se o mesmo pedido chegar primeiro como renovação de uma
+  assinatura ainda não aberta, o `purchase_approved` assume a linha e abre a venda.
+- Fencing: antes de gravar qualquer efeito, o worker trava a linha da caixa de
+  entrada e confere que o claim ainda é dele; com o lease vencido e retomado por
+  outro worker, ele não grava nada.
 - Cancelamento, estorno e chargeback viram `subscription_canceled`,
   `refund_confirmed` e `chargeback_confirmed`: o NFCore bloqueia novas emissões e
   novos CNPJs (nf-core-v001 #759), não só a cota de IA.
