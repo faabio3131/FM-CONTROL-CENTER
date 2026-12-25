@@ -157,6 +157,57 @@ describe("NFCore sold through FM Command + Cakto (real PostgreSQL)", () => {
       "billing.nfcore.plan_change_requested"]);
   });
 
+  dbIt("one payment is one fact, effects are fenced by the claim and delivery follows the sequence", async () => {
+    const commerce = new NfcoreCommandCommerce(env, pool);
+    const api = caktoApi();
+    const outbox = async (sub: string) => (await pool.query(`SELECT seq::int AS seq,event_type FROM fmcc_nfcore_event_outbox
+      WHERE subscription_id=$1 ORDER BY seq`, [sub])).rows;
+
+    // Codex P1: renewed + late_recovered for the same Cakto order are one paid cycle.
+    const sck = new URL(await commerce.startCheckout(handoff(newAcquisition(), "pro", "pro-monthly"))).searchParams.get("sck")!;
+    // The same order seen first as a renewal, then as the opening sale: the sale takes the row over.
+    const opening = webhook(api, "subscription_renewed", sck, "offer_nfc_pro");
+    expect(await commerce.acceptWebhook(opening.headers, opening.raw)).toBe("queued");
+    const sale = webhook(api, "purchase_approved", sck, "offer_nfc_pro", opening.id);
+    expect(await commerce.acceptWebhook(sale.headers, sale.raw)).toBe("queued");
+    expect(await commerce.processInboxOne(api.transport)).toBe("applied");
+    const renewal = webhook(api, "subscription_renewed", sck, "offer_nfc_pro");
+    const recovered = webhook(api, "subscription_late_recovered", sck, "offer_nfc_pro", renewal.id);
+    expect(await commerce.acceptWebhook(renewal.headers, renewal.raw)).toBe("queued");
+    expect(await commerce.acceptWebhook(recovered.headers, recovered.raw)).toBe("duplicate");
+    expect(await commerce.processInboxOne(api.transport)).toBe("applied");
+    expect(await commerce.processInboxOne(api.transport)).toBe("idle");
+    expect(await outbox(sck)).toEqual([{ seq: 1, event_type: "sale_confirmed" }, { seq: 2, event_type: "subscription_renewed" }]);
+
+    // Codex P1: a worker whose claim was taken over during the Cakto readback writes nothing
+    // (here a chargeback that would otherwise revoke).
+    const late = webhook(api, "chargeback", sck, "offer_nfc_pro", renewal.id);
+    expect(await commerce.acceptWebhook(late.headers, late.raw)).toBe("queued");
+    let stolen = false;
+    const stealing: typeof fetch = async (input, init) => {
+      if (!stolen && init?.method === "GET") {
+        stolen = true;
+        await pool.query(`UPDATE fmcc_nfcore_cakto_inbox SET claim_token=gen_random_uuid(),
+          lease_until=now()+interval '90 seconds' WHERE event_key='refund:'||$1`, [late.id]);
+      }
+      return api.transport(input, init);
+    };
+    expect(await commerce.processInboxOne(stealing)).toBe("ignored");
+    expect(stolen).toBe(true);
+    expect(await outbox(sck)).toHaveLength(2);
+    expect((await pool.query("SELECT status FROM fmcc_nfcore_cakto_inbox WHERE event_key='refund:'||$1", [late.id])).rows[0].status)
+      .toBe("processing");
+
+    // Codex P1: delivery follows the sequence assigned under the link lock, not created_at.
+    await pool.query(`UPDATE fmcc_nfcore_event_outbox SET created_at=now()-interval '1 hour'
+      WHERE subscription_id=$1 AND seq=2`, [sck]);
+    const target = nfcore();
+    expect(await commerce.deliverOutboxOne(target.transport)).toBe("delivered");
+    expect(await commerce.deliverOutboxOne(target.transport)).toBe("delivered");
+    expect(target.received.map(r => r.body.event_type)).toEqual(["sale_confirmed", "subscription_renewed"]);
+    expect(target.received[1].body.event_id).toBe("cakto-pay:" + renewal.id);
+  });
+
   dbIt("refuses unsigned webhooks and unknown subscriptions without storing anything", async () => {
     const commerce = new NfcoreCommandCommerce(env, pool);
     const api = caktoApi();
